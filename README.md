@@ -1,6 +1,6 @@
 # AI Voice Appointment System
 
-Checkpoint 1 establishes the service foundation for the Techorin AI Voice Appointment System. It intentionally contains no database, AI model, LangGraph, appointment, voice, or scheduling implementation.
+The current review set establishes the first three checkpoints of the Techorin AI Voice Appointment System: the service foundation, PostgreSQL persistence, and one independent single-turn AI interaction.
 
 ## Product direction
 
@@ -29,6 +29,8 @@ The implementation sequence agreed with the TL is:
 - Safe `.env.example`
 
 The database-migrations phase additionally introduces PostgreSQL configuration, SQLAlchemy models for AI records, and a manually reviewed Alembic migration. See [`docs/database_migrations.md`](docs/database_migrations.md).
+
+The single-turn phase adds Gemini 3.5 Flash-Lite configuration, one compiled LangGraph introduction node, `POST /agent/message`, safe model-call logging, and AI interaction records. It creates a new thread for every request and has no conversation memory. See [`docs/single_turn_agent.md`](docs/single_turn_agent.md).
 
 ## Requirements
 
@@ -74,8 +76,7 @@ pytest
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- Gemini integration
-- LangGraph workflows and checkpointing
+- LangGraph checkpoint persistence and multi-turn memory
 - Appointment-domain features
 - Human-in-the-loop approval
 - Manual or scheduled triggers
