@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +14,9 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
     log_file: Path = Path("logs/app.log")
+    database_url: SecretStr | None = None
+    test_database_url: SecretStr | None = None
+    database_echo: bool = False
 
     model_config = SettingsConfigDict(
         env_file=".env",

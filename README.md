@@ -28,6 +28,8 @@ The implementation sequence agreed with the TL is:
 - Automated tests
 - Safe `.env.example`
 
+The database-migrations phase additionally introduces PostgreSQL configuration, SQLAlchemy models for AI records, and a manually reviewed Alembic migration. See [`docs/database_migrations.md`](docs/database_migrations.md).
+
 ## Requirements
 
 - Python 3.12
@@ -38,7 +40,7 @@ The implementation sequence agreed with the TL is:
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
+python -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
 ```
 
@@ -72,7 +74,6 @@ pytest
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- PostgreSQL models and Alembic migrations
 - Gemini integration
 - LangGraph workflows and checkpointing
 - Appointment-domain features

@@ -9,8 +9,11 @@ description = "Techorin AI Voice Appointment System service"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic>=1.18",
     "fastapi>=0.115",
+    "psycopg[binary]>=3.3",
     "pydantic-settings>=2.7",
+    "sqlalchemy>=2.0",
     "uvicorn[standard]>=0.34",
 ]
 
@@ -23,6 +26,9 @@ dev = [
 [tool.pytest.ini_options]
 addopts = "-ra"
 testpaths = ["tests"]
+markers = [
+    "integration: requires a dedicated PostgreSQL database ending in _test",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
