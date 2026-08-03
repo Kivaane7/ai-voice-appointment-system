@@ -1,42 +1,229 @@
-"""Live PostgreSQL persistence test for one mocked agent turn."""
+"""Live PostgreSQL persistence tests for stateful mocked agent turns."""
 
 from pathlib import Path
+import re
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
+from app.agent.graph import INTRODUCTION
 from app.core.config import Settings
 from app.db.models import AIConversation, AIEvent, AIMessage
-from app.services.agent import SingleTurnAgentService
+from app.services.agent import (
+    AgentExecutionError,
+    ConversationAgentService,
+    ConversationNotFoundError,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-class FakeGraph:
-    """Avoid a live provider request while exercising real persistence."""
+class RecordingGraph:
+    """Recall arbitrary test facts while retaining supplied graph states."""
+
+    def __init__(self) -> None:
+        self.calls: list[object] = []
 
     def invoke(self, input: object) -> dict[str, object]:
-        assert input == {"user_message": "Hello"}
-        return {
-            "response": "Hello, I'm the AI appointment assistant. I can help."
-        }
+        self.calls.append(input)
+        state = input if isinstance(input, dict) else {}
+        history = state.get("history", [])
+        user_messages = [
+            message["content"]
+            for message in history
+            if isinstance(message, dict) and message.get("role") == "user"
+        ]
+        user_text = " ".join(user_messages)
+        current_message = state.get("user_message")
+
+        if current_message == "What is my name?":
+            name_match = re.search(r"\bmy name is ([\w'-]+)", user_text, re.I)
+            if name_match is None:
+                response = "You have not told me your name."
+                if state.get("include_introduction"):
+                    response = f"{INTRODUCTION} {response}"
+                return {"response": response}
+            return {"response": f"Your name is {name_match.group(1)}."}
+        if current_message == "What did I say I needed?":
+            need_match = re.search(r"\bI need (?:an? )?([^.!?]+)", user_text, re.I)
+            if need_match is None:
+                return {"response": "You have not told me what you need."}
+            return {"response": f"You said you needed {need_match.group(1)}."}
+        if state.get("include_introduction"):
+            return {
+                "response": (
+                    f"{INTRODUCTION} I have noted your name and appointment need."
+                )
+            }
+        return {"response": "I can help with your appointment request."}
 
 
-@pytest.mark.integration
-def test_single_turn_service_persists_ai_records() -> None:
+class FailingGraph:
+    """Raise a provider-like error for persistence failure-path coverage."""
+
+    def invoke(self, input: object) -> dict[str, object]:
+        del input
+        raise RuntimeError("provider unavailable")
+
+
+def require_test_database_url() -> str:
+    """Return only the dedicated integration database URL."""
+
     protected_url = Settings().test_database_url
     if protected_url is None:
         pytest.skip("TEST_DATABASE_URL is not configured")
     database_url = protected_url.get_secret_value()
-
     database_name = make_url(database_url).database or ""
     if not database_name.endswith("_test"):
         pytest.fail("TEST_DATABASE_URL must target a database ending in _test")
+    return database_url
 
+
+@pytest.mark.integration
+def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
+    database_url = require_test_database_url()
+    alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    alembic_config.attributes["database_url"] = database_url
+    engine = create_engine(database_url)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    graph = RecordingGraph()
+
+    command.upgrade(alembic_config, "head")
+    try:
+        with session_factory() as session:
+            service = ConversationAgentService(
+                session=session,
+                graph=graph,
+                provider="gemini",
+                model_name="gemini-3.5-flash-lite",
+            )
+            before_unknown = session.scalar(
+                select(func.count()).select_from(AIConversation)
+            )
+            with pytest.raises(
+                ConversationNotFoundError,
+                match="thread was not found",
+            ):
+                service.respond("Continue", thread_id=str(uuid4()))
+            after_unknown = session.scalar(
+                select(func.count()).select_from(AIConversation)
+            )
+            assert after_unknown == before_unknown
+
+            first = service.respond("My name is Asha and I need a consultation.")
+            name_follow_up = service.respond(
+                "What is my name?",
+                thread_id=first.thread_id,
+            )
+            need_follow_up = service.respond(
+                "What did I say I needed?",
+                thread_id=first.thread_id,
+            )
+            separate = service.respond("What is my name?")
+
+        assert name_follow_up.conversation_id == first.conversation_id
+        assert name_follow_up.thread_id == first.thread_id
+        assert name_follow_up.response == "Your name is Asha."
+        assert need_follow_up.conversation_id == first.conversation_id
+        assert need_follow_up.thread_id == first.thread_id
+        assert need_follow_up.response == "You said you needed consultation."
+        assert separate.conversation_id != first.conversation_id
+        assert separate.thread_id != first.thread_id
+        assert separate.response == f"{INTRODUCTION} You have not told me your name."
+        assert graph.calls == [
+            {
+                "history": [],
+                "user_message": "My name is Asha and I need a consultation.",
+                "include_introduction": True,
+            },
+            {
+                "history": [
+                    {
+                        "role": "user",
+                        "content": "My name is Asha and I need a consultation.",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": (
+                            f"{INTRODUCTION} I have noted your name and "
+                            "appointment need."
+                        ),
+                    },
+                ],
+                "user_message": "What is my name?",
+                "include_introduction": False,
+            },
+            {
+                "history": [
+                    {
+                        "role": "user",
+                        "content": "My name is Asha and I need a consultation.",
+                    },
+                    {
+                        "role": "assistant",
+                        "content": (
+                            f"{INTRODUCTION} I have noted your name and "
+                            "appointment need."
+                        ),
+                    },
+                    {"role": "user", "content": "What is my name?"},
+                    {"role": "assistant", "content": "Your name is Asha."},
+                ],
+                "user_message": "What did I say I needed?",
+                "include_introduction": False,
+            },
+            {
+                "history": [],
+                "user_message": "What is my name?",
+                "include_introduction": True,
+            },
+        ]
+
+        with session_factory() as session:
+            conversation = session.get(AIConversation, first.conversation_id)
+            messages = session.scalars(
+                select(AIMessage)
+                .where(AIMessage.conversation_id == first.conversation_id)
+                .order_by(AIMessage.id)
+            ).all()
+            events = session.scalars(
+                select(AIEvent)
+                .where(AIEvent.conversation_id == first.conversation_id)
+                .order_by(AIEvent.id)
+            ).all()
+
+            assert conversation is not None
+            assert conversation.status == "completed"
+            assert [(message.role, message.content) for message in messages] == [
+                ("user", "My name is Asha and I need a consultation."),
+                (
+                    "assistant",
+                    f"{INTRODUCTION} I have noted your name and appointment need.",
+                ),
+                ("user", "What is my name?"),
+                ("assistant", "Your name is Asha."),
+                ("user", "What did I say I needed?"),
+                ("assistant", "You said you needed consultation."),
+            ]
+            assert [event.status for event in events] == [
+                "succeeded",
+                "succeeded",
+                "succeeded",
+            ]
+            assert all(event.node_name == "respond_with_history" for event in events)
+    finally:
+        command.downgrade(alembic_config, "base")
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_existing_conversation_records_provider_failure_safely() -> None:
+    database_url = require_test_database_url()
     alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
     alembic_config.attributes["database_url"] = database_url
     engine = create_engine(database_url)
@@ -45,39 +232,43 @@ def test_single_turn_service_persists_ai_records() -> None:
     command.upgrade(alembic_config, "head")
     try:
         with session_factory() as session:
-            result = SingleTurnAgentService(
+            first = ConversationAgentService(
                 session=session,
-                graph=FakeGraph(),
+                graph=RecordingGraph(),
                 provider="gemini",
                 model_name="gemini-3.5-flash-lite",
-            ).respond("Hello")
+            ).respond("My name is Kivi.")
+
+            with pytest.raises(AgentExecutionError, match="provider request failed"):
+                ConversationAgentService(
+                    session=session,
+                    graph=FailingGraph(),
+                    provider="gemini",
+                    model_name="gemini-3.5-flash-lite",
+                ).respond("Please continue.", thread_id=first.thread_id)
 
         with session_factory() as session:
-            conversation = session.get(AIConversation, result.conversation_id)
+            conversation = session.get(AIConversation, first.conversation_id)
             messages = session.scalars(
                 select(AIMessage)
-                .where(AIMessage.conversation_id == result.conversation_id)
+                .where(AIMessage.conversation_id == first.conversation_id)
                 .order_by(AIMessage.id)
             ).all()
-            event = session.scalar(
-                select(AIEvent).where(
-                    AIEvent.conversation_id == result.conversation_id
-                )
-            )
+            events = session.scalars(
+                select(AIEvent)
+                .where(AIEvent.conversation_id == first.conversation_id)
+                .order_by(AIEvent.id)
+            ).all()
 
             assert conversation is not None
-            assert conversation.status == "completed"
-            assert [(message.role, message.content) for message in messages] == [
-                ("user", "Hello"),
-                (
-                    "assistant",
-                    "Hello, I'm the AI appointment assistant. I can help.",
-                ),
+            assert conversation.status == "failed"
+            assert [message.role for message in messages] == [
+                "user",
+                "assistant",
+                "user",
             ]
-            assert event is not None
-            assert event.status == "succeeded"
-            assert event.node_name == "introduce_and_respond"
-            assert event.model_name == "gemini-3.5-flash-lite"
+            assert [event.status for event in events] == ["succeeded", "failed"]
+            assert events[-1].error_message == "Agent execution failed: RuntimeError"
     finally:
         command.downgrade(alembic_config, "base")
         engine.dispose()

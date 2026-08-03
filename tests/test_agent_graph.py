@@ -1,19 +1,20 @@
-"""Unit tests for the one-node, single-turn LangGraph workflow."""
+"""Unit tests for the one-node conversation-aware LangGraph workflow."""
 
 from types import SimpleNamespace
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 import pytest
 
 from app.agent.graph import (
     INTRODUCTION,
     AgentResponseError,
-    build_single_turn_graph,
+    build_conversation_graph,
     extract_response_text,
 )
 
 
 class RecordingModel:
-    """Deterministic model replacement that records its only invocation."""
+    """Deterministic model replacement that records every invocation."""
 
     def __init__(self) -> None:
         self.calls: list[object] = []
@@ -23,18 +24,99 @@ class RecordingModel:
         return SimpleNamespace(text="I can help with appointment-related requests.")
 
 
-def test_single_turn_graph_introduces_itself_and_calls_model_once() -> None:
+def test_first_turn_adds_introduction_and_calls_model_once() -> None:
     model = RecordingModel()
-    graph = build_single_turn_graph(model)
+    graph = build_conversation_graph(model)
 
-    result = graph.invoke({"user_message": "What can you do?"})
+    result = graph.invoke(
+        {
+            "history": [],
+            "user_message": "What can you do?",
+            "include_introduction": True,
+        }
+    )
 
     assert result["response"] == (
         f"{INTRODUCTION} I can help with appointment-related requests."
     )
     assert len(model.calls) == 1
-    assert model.calls[0][1] == ("human", "What can you do?")
+    assert isinstance(model.calls[0][0], SystemMessage)
+    assert isinstance(model.calls[0][1], HumanMessage)
+    assert model.calls[0][1].content == "What can you do?"
     assert graph.checkpointer is None
+
+
+def test_follow_up_sends_ordered_history_without_repeating_introduction() -> None:
+    model = RecordingModel()
+    graph = build_conversation_graph(model)
+
+    result = graph.invoke(
+        {
+            "history": [
+                {"role": "user", "content": "My name is Kivi."},
+                {"role": "assistant", "content": f"{INTRODUCTION} Nice to meet you."},
+            ],
+            "user_message": "What is my name?",
+            "include_introduction": False,
+        }
+    )
+
+    assert result["response"] == "I can help with appointment-related requests."
+    messages = model.calls[0]
+    assert [type(message) for message in messages] == [
+        SystemMessage,
+        HumanMessage,
+        AIMessage,
+        HumanMessage,
+    ]
+    assert [message.content for message in messages[1:]] == [
+        "My name is Kivi.",
+        f"{INTRODUCTION} Nice to meet you.",
+        "What is my name?",
+    ]
+    assert sum(
+        isinstance(message, HumanMessage)
+        and message.content == "What is my name?"
+        for message in messages
+    ) == 1
+    assert graph.checkpointer is None
+
+
+def test_separate_graph_calls_receive_only_their_supplied_thread_history() -> None:
+    model = RecordingModel()
+    graph = build_conversation_graph(model)
+
+    graph.invoke(
+        {
+            "history": [
+                {
+                    "role": "user",
+                    "content": "My name is Asha and I need a consultation.",
+                },
+                {"role": "assistant", "content": "I can help with that."},
+            ],
+            "user_message": "What did I tell you?",
+            "include_introduction": False,
+        }
+    )
+    graph.invoke(
+        {
+            "history": [],
+            "user_message": "What is my name?",
+            "include_introduction": True,
+        }
+    )
+
+    first_call, separate_call = model.calls
+    assert [message.content for message in first_call[1:]] == [
+        "My name is Asha and I need a consultation.",
+        "I can help with that.",
+        "What did I tell you?",
+    ]
+    assert [message.content for message in separate_call[1:]] == [
+        "What is my name?"
+    ]
+    assert all("Asha" not in str(message.content) for message in separate_call)
 
 
 def test_extract_response_text_supports_gemini_content_blocks() -> None:
