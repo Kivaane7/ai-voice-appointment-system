@@ -149,9 +149,7 @@ class ConversationAgentService:
                 },
                 config={
                     "configurable": {
-                        # Phase 6A intentionally uses one ephemeral checkpoint
-                        # thread per execution. Phase 6B will map the API UUID.
-                        "thread_id": f"phase6a-{uuid4()}",
+                        "thread_id": str(conversation.thread_id),
                     }
                 },
             )

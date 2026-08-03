@@ -2,16 +2,19 @@
 
 from pathlib import Path
 import re
+from types import SimpleNamespace
 from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
 import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
-from app.agent.graph import INTRODUCTION
+from app.agent.graph import INTRODUCTION, build_conversation_graph
 from app.core.config import Settings
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.agent import (
@@ -81,6 +84,45 @@ class FailingGraph:
         raise RuntimeError("provider unavailable")
 
 
+class ContextRecordingModel:
+    """Deterministic model that records the exact model-visible messages."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[object]] = []
+
+    def invoke(self, input: object) -> object:
+        messages = list(input) if isinstance(input, list) else []
+        self.calls.append(messages)
+        human_text = " ".join(
+            str(message.content)
+            for message in messages
+            if isinstance(message, HumanMessage)
+        )
+        latest = str(messages[-1].content) if messages else ""
+
+        if latest == "What is my name?":
+            name_match = re.search(r"\bmy name is ([\w'-]+)", human_text, re.I)
+            response = (
+                f"Your name is {name_match.group(1)}."
+                if name_match
+                else "You have not told me your name."
+            )
+        elif latest == "What did I say I needed?":
+            need_match = re.search(
+                r"\bI need (?:an? )?([^.!?]+)",
+                human_text,
+                re.I,
+            )
+            response = (
+                f"You said you needed {need_match.group(1)}."
+                if need_match
+                else "You have not told me what you need."
+            )
+        else:
+            response = "I have noted your name and appointment need."
+        return SimpleNamespace(text=response)
+
+
 def require_test_database_url() -> str:
     """Return only the dedicated integration database URL."""
 
@@ -114,6 +156,7 @@ def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
             before_unknown = session.scalar(
                 select(func.count()).select_from(AIConversation)
             )
+            before_unknown_graph_calls = len(graph.calls)
             with pytest.raises(
                 ConversationNotFoundError,
                 match="thread was not found",
@@ -127,6 +170,8 @@ def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
                 select(func.count()).select_from(AIConversation)
             )
             assert after_unknown == before_unknown
+            assert len(graph.calls) == before_unknown_graph_calls
+            assert graph.configs == []
 
             first = service.respond(
                 "My name is Asha and I need a consultation.",
@@ -201,6 +246,12 @@ def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
                 "include_introduction": True,
             },
         ]
+        assert graph.configs == [
+            {"configurable": {"thread_id": first.thread_id}},
+            {"configurable": {"thread_id": first.thread_id}},
+            {"configurable": {"thread_id": first.thread_id}},
+            {"configurable": {"thread_id": separate.thread_id}},
+        ]
 
         with session_factory() as session:
             conversation = session.get(AIConversation, first.conversation_id)
@@ -234,6 +285,102 @@ def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
                 "succeeded",
             ]
             assert all(event.node_name == "respond_with_history" for event in events)
+    finally:
+        command.downgrade(alembic_config, "base")
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_in_memory_checkpoints_use_application_thread_uuid() -> None:
+    database_url = require_test_database_url()
+    alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    alembic_config.attributes["database_url"] = database_url
+    engine = create_engine(database_url)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    checkpointer = InMemorySaver()
+    model = ContextRecordingModel()
+    graph = build_conversation_graph(model, checkpointer)
+
+    command.upgrade(alembic_config, "head")
+    try:
+        with session_factory() as session:
+            service = ConversationAgentService(
+                graph=graph,
+                provider="gemini",
+                model_name="gemini-3.5-flash-lite",
+            )
+            unknown_thread = str(uuid4())
+            unknown_config = {"configurable": {"thread_id": unknown_thread}}
+            with pytest.raises(ConversationNotFoundError):
+                service.respond(
+                    "Continue",
+                    session=session,
+                    thread_id=unknown_thread,
+                )
+            assert checkpointer.get_tuple(unknown_config) is None
+
+            first = service.respond(
+                "My name is Kivi and I need an appointment.",
+                session=session,
+            )
+            name_follow_up = service.respond(
+                "What is my name?",
+                session=session,
+                thread_id=first.thread_id,
+            )
+            need_follow_up = service.respond(
+                "What did I say I needed?",
+                session=session,
+                thread_id=first.thread_id,
+            )
+            separate = service.respond("What is my name?", session=session)
+
+        first_config = {"configurable": {"thread_id": first.thread_id}}
+        separate_config = {"configurable": {"thread_id": separate.thread_id}}
+        assert checkpointer.get_tuple(first_config) is not None
+        assert checkpointer.get_tuple(separate_config) is not None
+        assert first.thread_id == name_follow_up.thread_id
+        assert first.thread_id == need_follow_up.thread_id
+        assert first.thread_id != separate.thread_id
+        assert name_follow_up.response == "Your name is Kivi."
+        assert need_follow_up.response == "You said you needed appointment."
+        assert separate.response == (
+            f"{INTRODUCTION} You have not told me your name."
+        )
+
+        first_call_humans = [
+            message.content
+            for message in model.calls[0]
+            if isinstance(message, HumanMessage)
+        ]
+        name_call_humans = [
+            message.content
+            for message in model.calls[1]
+            if isinstance(message, HumanMessage)
+        ]
+        need_call_humans = [
+            message.content
+            for message in model.calls[2]
+            if isinstance(message, HumanMessage)
+        ]
+        separate_call_humans = [
+            message.content
+            for message in model.calls[3]
+            if isinstance(message, HumanMessage)
+        ]
+        assert first_call_humans == [
+            "My name is Kivi and I need an appointment."
+        ]
+        assert name_call_humans == [
+            "My name is Kivi and I need an appointment.",
+            "What is my name?",
+        ]
+        assert need_call_humans == [
+            "My name is Kivi and I need an appointment.",
+            "What is my name?",
+            "What did I say I needed?",
+        ]
+        assert separate_call_humans == ["What is my name?"]
     finally:
         command.downgrade(alembic_config, "base")
         engine.dispose()

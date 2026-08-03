@@ -1,4 +1,4 @@
-# LangGraph Checkpointing — Phase 6A
+# LangGraph Checkpointing — Phases 6A and 6B
 
 Phase 6A adds the dependency, configuration, resource, and application-lifecycle
 seam needed for later durable LangGraph checkpointing. It does not activate
@@ -13,8 +13,11 @@ PostgreSQL checkpoint persistence.
   request supplies its own session to the shared service.
 - FastAPI closes the checkpoint resource once during shutdown.
 - Partial runtime startup failures close resources that were already opened.
-- Phase 6A uses a fresh in-memory checkpoint thread for each graph execution.
-  Mapping the API conversation UUID to LangGraph belongs to Phase 6B.
+- Phase 6B maps the resolved application conversation UUID directly to
+  LangGraph's `configurable.thread_id`.
+- All turns in one application conversation therefore share one in-memory
+  LangGraph checkpoint thread. Separate application conversations remain
+  isolated.
 
 ## Memory authority
 
@@ -23,6 +26,11 @@ conversation history. Each request still loads ordered user and assistant
 messages from the application database and supplies the current user message
 exactly once. LangGraph checkpoint state does not replace or accumulate a
 second conversation transcript in this checkpoint.
+
+The service resolves or creates the application conversation before invoking
+the graph. A valid but unknown UUID therefore fails before LangGraph executes
+and cannot create checkpoint state. Each invocation supplies a complete
+replacement value for `history`, `user_message`, and `include_introduction`.
 
 The three storage responsibilities remain separate:
 

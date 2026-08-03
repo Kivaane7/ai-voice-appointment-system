@@ -56,8 +56,9 @@ See [`docs/stateful_conversation.md`](docs/stateful_conversation.md).
 
 Phase 6A adds the checkpoint dependency and application-lifecycle seam. The
 Gemini model, temporary in-memory checkpointer, compiled graph, and shared agent
-service are now application-lifetime resources. PostgreSQL checkpoint tables
-and restart durability are not active yet. See
+service are now application-lifetime resources. Phase 6B maps each application
+conversation UUID to the matching in-memory LangGraph thread. PostgreSQL
+checkpoint tables and restart durability are not active yet. See
 [`docs/langgraph_checkpointing.md`](docs/langgraph_checkpointing.md).
 
 ## Requirements
