@@ -28,9 +28,15 @@ class RecordingGraph:
 
     def __init__(self) -> None:
         self.calls: list[object] = []
+        self.configs: list[object | None] = []
 
-    def invoke(self, input: object) -> dict[str, object]:
+    def invoke(
+        self,
+        input: object,
+        config: object | None = None,
+    ) -> dict[str, object]:
         self.calls.append(input)
+        self.configs.append(config)
         state = input if isinstance(input, dict) else {}
         history = state.get("history", [])
         user_messages = [
@@ -66,8 +72,12 @@ class RecordingGraph:
 class FailingGraph:
     """Raise a provider-like error for persistence failure-path coverage."""
 
-    def invoke(self, input: object) -> dict[str, object]:
-        del input
+    def invoke(
+        self,
+        input: object,
+        config: object | None = None,
+    ) -> dict[str, object]:
+        del input, config
         raise RuntimeError("provider unavailable")
 
 
@@ -97,7 +107,6 @@ def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
     try:
         with session_factory() as session:
             service = ConversationAgentService(
-                session=session,
                 graph=graph,
                 provider="gemini",
                 model_name="gemini-3.5-flash-lite",
@@ -109,22 +118,31 @@ def test_stateful_service_reuses_conversation_and_isolates_threads() -> None:
                 ConversationNotFoundError,
                 match="thread was not found",
             ):
-                service.respond("Continue", thread_id=str(uuid4()))
+                service.respond(
+                    "Continue",
+                    session=session,
+                    thread_id=str(uuid4()),
+                )
             after_unknown = session.scalar(
                 select(func.count()).select_from(AIConversation)
             )
             assert after_unknown == before_unknown
 
-            first = service.respond("My name is Asha and I need a consultation.")
+            first = service.respond(
+                "My name is Asha and I need a consultation.",
+                session=session,
+            )
             name_follow_up = service.respond(
                 "What is my name?",
+                session=session,
                 thread_id=first.thread_id,
             )
             need_follow_up = service.respond(
                 "What did I say I needed?",
+                session=session,
                 thread_id=first.thread_id,
             )
-            separate = service.respond("What is my name?")
+            separate = service.respond("What is my name?", session=session)
 
         assert name_follow_up.conversation_id == first.conversation_id
         assert name_follow_up.thread_id == first.thread_id
@@ -233,19 +251,21 @@ def test_existing_conversation_records_provider_failure_safely() -> None:
     try:
         with session_factory() as session:
             first = ConversationAgentService(
-                session=session,
                 graph=RecordingGraph(),
                 provider="gemini",
                 model_name="gemini-3.5-flash-lite",
-            ).respond("My name is Kivi.")
+            ).respond("My name is Kivi.", session=session)
 
             with pytest.raises(AgentExecutionError, match="provider request failed"):
                 ConversationAgentService(
-                    session=session,
                     graph=FailingGraph(),
                     provider="gemini",
                     model_name="gemini-3.5-flash-lite",
-                ).respond("Please continue.", thread_id=first.thread_id)
+                ).respond(
+                    "Please continue.",
+                    session=session,
+                    thread_id=first.thread_id,
+                )
 
         with session_factory() as session:
             conversation = session.get(AIConversation, first.conversation_id)

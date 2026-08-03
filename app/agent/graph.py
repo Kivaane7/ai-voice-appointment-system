@@ -8,6 +8,7 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
 )
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 
 INTRODUCTION = "Hello, I'm the AI appointment assistant."
@@ -74,8 +75,11 @@ def extract_response_text(provider_response: object) -> str:
     raise AgentResponseError("The AI provider returned no response text.")
 
 
-def build_conversation_graph(model: ChatModel):
-    """Compile a graph that makes one history-aware model call and then ends."""
+def build_conversation_graph(
+    model: ChatModel,
+    checkpointer: BaseCheckpointSaver,
+):
+    """Compile one history-aware model call with an injected checkpointer."""
 
     def respond_with_history(state: AgentState) -> dict[str, str]:
         provider_messages: list[BaseMessage] = [SystemMessage(SYSTEM_PROMPT)]
@@ -102,4 +106,4 @@ def build_conversation_graph(model: ChatModel):
     builder.add_node("respond_with_history", respond_with_history)
     builder.add_edge(START, "respond_with_history")
     builder.add_edge("respond_with_history", END)
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer)

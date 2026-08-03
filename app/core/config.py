@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     database_url: SecretStr | None = None
     test_database_url: SecretStr | None = None
     database_echo: bool = False
+    checkpoint_backend: Literal["memory", "postgres"] = "memory"
+    checkpoint_database_url: SecretStr | None = None
+    checkpoint_pool_min_size: int = Field(default=1, ge=1)
+    checkpoint_pool_max_size: int = Field(default=5, ge=1)
+    checkpoint_setup_on_startup: bool = False
+    langgraph_strict_msgpack: bool = True
     ai_provider: Literal["gemini"] = "gemini"
     google_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
@@ -28,6 +34,17 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def checkpoint_pool_bounds_are_valid(self) -> "Settings":
+        """Reject an invalid pool range before any connection is opened."""
+
+        if self.checkpoint_pool_max_size < self.checkpoint_pool_min_size:
+            raise ValueError(
+                "CHECKPOINT_POOL_MAX_SIZE must be greater than or equal to "
+                "CHECKPOINT_POOL_MIN_SIZE."
+            )
+        return self
 
 
 @lru_cache

@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langgraph.checkpoint.memory import InMemorySaver
 import pytest
 
 from app.agent.graph import (
@@ -24,16 +25,24 @@ class RecordingModel:
         return SimpleNamespace(text="I can help with appointment-related requests.")
 
 
+def checkpoint_config(thread_id: str) -> dict[str, dict[str, str]]:
+    """Return the minimum execution config required by a checkpointer."""
+
+    return {"configurable": {"thread_id": thread_id}}
+
+
 def test_first_turn_adds_introduction_and_calls_model_once() -> None:
     model = RecordingModel()
-    graph = build_conversation_graph(model)
+    checkpointer = InMemorySaver()
+    graph = build_conversation_graph(model, checkpointer)
 
     result = graph.invoke(
         {
             "history": [],
             "user_message": "What can you do?",
             "include_introduction": True,
-        }
+        },
+        config=checkpoint_config("first-turn"),
     )
 
     assert result["response"] == (
@@ -43,12 +52,13 @@ def test_first_turn_adds_introduction_and_calls_model_once() -> None:
     assert isinstance(model.calls[0][0], SystemMessage)
     assert isinstance(model.calls[0][1], HumanMessage)
     assert model.calls[0][1].content == "What can you do?"
-    assert graph.checkpointer is None
+    assert graph.checkpointer is checkpointer
 
 
 def test_follow_up_sends_ordered_history_without_repeating_introduction() -> None:
     model = RecordingModel()
-    graph = build_conversation_graph(model)
+    checkpointer = InMemorySaver()
+    graph = build_conversation_graph(model, checkpointer)
 
     result = graph.invoke(
         {
@@ -58,7 +68,8 @@ def test_follow_up_sends_ordered_history_without_repeating_introduction() -> Non
             ],
             "user_message": "What is my name?",
             "include_introduction": False,
-        }
+        },
+        config=checkpoint_config("follow-up"),
     )
 
     assert result["response"] == "I can help with appointment-related requests."
@@ -79,12 +90,12 @@ def test_follow_up_sends_ordered_history_without_repeating_introduction() -> Non
         and message.content == "What is my name?"
         for message in messages
     ) == 1
-    assert graph.checkpointer is None
+    assert graph.checkpointer is checkpointer
 
 
 def test_separate_graph_calls_receive_only_their_supplied_thread_history() -> None:
     model = RecordingModel()
-    graph = build_conversation_graph(model)
+    graph = build_conversation_graph(model, InMemorySaver())
 
     graph.invoke(
         {
@@ -97,14 +108,16 @@ def test_separate_graph_calls_receive_only_their_supplied_thread_history() -> No
             ],
             "user_message": "What did I tell you?",
             "include_introduction": False,
-        }
+        },
+        config=checkpoint_config("conversation-a"),
     )
     graph.invoke(
         {
             "history": [],
             "user_message": "What is my name?",
             "include_introduction": True,
-        }
+        },
+        config=checkpoint_config("conversation-b"),
     )
 
     first_call, separate_call = model.calls

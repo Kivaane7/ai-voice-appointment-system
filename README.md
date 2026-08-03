@@ -54,6 +54,12 @@ conversation's earlier user and assistant messages, reuses the same database
 conversation, and adds the introduction only to the first successful response.
 See [`docs/stateful_conversation.md`](docs/stateful_conversation.md).
 
+Phase 6A adds the checkpoint dependency and application-lifecycle seam. The
+Gemini model, temporary in-memory checkpointer, compiled graph, and shared agent
+service are now application-lifetime resources. PostgreSQL checkpoint tables
+and restart durability are not active yet. See
+[`docs/langgraph_checkpointing.md`](docs/langgraph_checkpointing.md).
+
 ## Requirements
 
 - Python 3.12
@@ -125,7 +131,7 @@ pytest
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- LangGraph checkpoint persistence and workflow recovery
+- Durable PostgreSQL checkpoint persistence and workflow recovery
 - Appointment-domain features
 - Human-in-the-loop approval
 - Manual or scheduled triggers

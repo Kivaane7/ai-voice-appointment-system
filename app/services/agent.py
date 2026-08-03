@@ -17,7 +17,11 @@ logger = logging.getLogger(__name__)
 class AgentGraph(Protocol):
     """Minimum compiled graph behavior required by the service."""
 
-    def invoke(self, input: object) -> dict[str, object]:
+    def invoke(
+        self,
+        input: object,
+        config: object | None = None,
+    ) -> dict[str, object]:
         """Execute one graph turn."""
 
 
@@ -46,17 +50,19 @@ class ConversationAgentService:
     def __init__(
         self,
         *,
-        session: Session,
         graph: AgentGraph,
         provider: str,
         model_name: str,
     ) -> None:
-        self._session = session
         self._graph = graph
         self._provider = provider
         self._model_name = model_name
 
-    def _resolve_conversation(self, thread_id: str | None) -> AIConversation:
+    @staticmethod
+    def _resolve_conversation(
+        session: Session,
+        thread_id: str | None,
+    ) -> AIConversation:
         """Create a conversation or load the one identified by a thread ID."""
 
         if thread_id is None:
@@ -64,21 +70,25 @@ class ConversationAgentService:
                 thread_id=str(uuid4()),
                 status="active",
             )
-            self._session.add(conversation)
-            self._session.flush()
+            session.add(conversation)
+            session.flush()
             return conversation
 
-        conversation = self._session.scalar(
+        conversation = session.scalar(
             select(AIConversation).where(AIConversation.thread_id == thread_id)
         )
         if conversation is None:
             raise ConversationNotFoundError("Conversation thread was not found.")
         return conversation
 
-    def _load_history(self, conversation_id: int) -> list[HistoryMessage]:
+    @staticmethod
+    def _load_history(
+        session: Session,
+        conversation_id: int,
+    ) -> list[HistoryMessage]:
         """Load persisted user and assistant messages in stable insertion order."""
 
-        messages = self._session.scalars(
+        messages = session.scalars(
             select(AIMessage)
             .where(
                 AIMessage.conversation_id == conversation_id,
@@ -95,18 +105,19 @@ class ConversationAgentService:
     def respond(
         self,
         user_message: str,
+        session: Session,
         thread_id: str | None = None,
     ) -> AgentTurnResult:
         """Execute one model call while creating or continuing a conversation."""
 
-        conversation = self._resolve_conversation(thread_id)
-        history = self._load_history(conversation.id)
+        conversation = self._resolve_conversation(session, thread_id)
+        history = self._load_history(session, conversation.id)
         include_introduction = not any(
             message["role"] == "assistant" for message in history
         )
         conversation.status = "active"
 
-        self._session.add(
+        session.add(
             AIMessage(
                 conversation_id=conversation.id,
                 role="user",
@@ -120,7 +131,7 @@ class ConversationAgentService:
             model_name=self._model_name,
             status="pending",
         )
-        self._session.add(event)
+        session.add(event)
 
         logger.info(
             "agent_turn_started thread_id=%s provider=%s model=%s",
@@ -135,7 +146,14 @@ class ConversationAgentService:
                     "history": history,
                     "user_message": user_message,
                     "include_introduction": include_introduction,
-                }
+                },
+                config={
+                    "configurable": {
+                        # Phase 6A intentionally uses one ephemeral checkpoint
+                        # thread per execution. Phase 6B will map the API UUID.
+                        "thread_id": f"phase6a-{uuid4()}",
+                    }
+                },
             )
             response = str(graph_output.get("response", "")).strip()
             if not response:
@@ -144,7 +162,7 @@ class ConversationAgentService:
             conversation.status = "failed"
             event.status = "failed"
             event.error_message = f"Agent execution failed: {type(exc).__name__}"
-            self._session.commit()
+            session.commit()
             logger.error(
                 "agent_turn_failed thread_id=%s provider=%s model=%s error_type=%s",
                 conversation.thread_id,
@@ -154,7 +172,7 @@ class ConversationAgentService:
             )
             raise AgentExecutionError("The AI provider request failed.") from exc
 
-        self._session.add(
+        session.add(
             AIMessage(
                 conversation_id=conversation.id,
                 role="assistant",
@@ -163,7 +181,7 @@ class ConversationAgentService:
         )
         conversation.status = "completed"
         event.status = "succeeded"
-        self._session.commit()
+        session.commit()
 
         logger.info(
             "agent_turn_completed thread_id=%s conversation_id=%s",
