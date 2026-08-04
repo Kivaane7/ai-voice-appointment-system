@@ -1,22 +1,43 @@
-"""One-node LangGraph workflow for a single-turn introduction and response."""
+"""One-node LangGraph workflow for one turn with application-loaded history."""
 
-from typing import NotRequired, Protocol, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict
 
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+)
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 
 INTRODUCTION = "Hello, I'm the AI appointment assistant."
 SYSTEM_PROMPT = """You are a concise, domain-neutral appointment assistant.
-Answer the user's message in one short sentence after the application introduction.
-Explain only that you can help with appointment-related questions and requests.
-Do not claim that an appointment was booked, changed, or cancelled.
-Do not repeat the introduction because the application adds it separately.
+Respond naturally to the user's latest message using the supplied conversation history.
+Acknowledge user-provided facts that are relevant to the appointment interaction.
+Answer contextual questions about information already stated, including the user's name,
+appointment need, requested service, date or time preference, and requests to repeat or
+summarize earlier information. Do not invent information that the user did not provide.
+Stay focused on appointment-related interactions and politely redirect unrelated requests.
+Do not claim that an appointment was booked, changed, or cancelled because appointment
+tools are not available yet. Do not introduce yourself because the application controls
+the introduction.
 """
 
 
-class AgentState(TypedDict):
-    """Input and output state for one independent agent execution."""
+class HistoryMessage(TypedDict):
+    """One persisted user or assistant message supplied as model context."""
 
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class AgentState(TypedDict):
+    """Input and output state for one conversation-aware agent execution."""
+
+    history: list[HistoryMessage]
     user_message: str
+    include_introduction: bool
     response: NotRequired[str]
 
 
@@ -54,21 +75,35 @@ def extract_response_text(provider_response: object) -> str:
     raise AgentResponseError("The AI provider returned no response text.")
 
 
-def build_single_turn_graph(model: ChatModel):
-    """Compile a graph that makes exactly one model call and then ends."""
+def build_conversation_graph(
+    model: ChatModel,
+    checkpointer: BaseCheckpointSaver,
+):
+    """Compile one history-aware model call with an injected checkpointer."""
 
-    def introduce_and_respond(state: AgentState) -> dict[str, str]:
-        provider_response = model.invoke(
-            [
-                ("system", SYSTEM_PROMPT),
-                ("human", state["user_message"]),
-            ]
+    def respond_with_history(state: AgentState) -> dict[str, str]:
+        provider_messages: list[BaseMessage] = [SystemMessage(SYSTEM_PROMPT)]
+        provider_messages.extend(
+            (
+                HumanMessage(content=message["content"])
+                if message["role"] == "user"
+                else AIMessage(content=message["content"])
+            )
+            for message in state["history"]
         )
+        provider_messages.append(HumanMessage(content=state["user_message"]))
+
+        provider_response = model.invoke(provider_messages)
         answer = extract_response_text(provider_response)
-        return {"response": f"{INTRODUCTION} {answer}"}
+        response = (
+            f"{INTRODUCTION} {answer}"
+            if state["include_introduction"]
+            else answer
+        )
+        return {"response": response}
 
     builder = StateGraph(AgentState)
-    builder.add_node("introduce_and_respond", introduce_and_respond)
-    builder.add_edge(START, "introduce_and_respond")
-    builder.add_edge("introduce_and_respond", END)
-    return builder.compile()
+    builder.add_node("respond_with_history", respond_with_history)
+    builder.add_edge(START, "respond_with_history")
+    builder.add_edge("respond_with_history", END)
+    return builder.compile(checkpointer=checkpointer)

@@ -1,4 +1,4 @@
-"""Interactive terminal client for the current single-turn agent API."""
+"""Interactive terminal client for a stateful agent conversation."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ class HTTPResponse(Protocol):
 
 
 OpenUrl = Callable[..., ContextManager[HTTPResponse]]
-SendMessage = Callable[[str, str], AgentReply]
+SendMessage = Callable[[str, str, str | None], AgentReply]
 InputFunction = Callable[[str], str]
 OutputFunction = Callable[[str], None]
 
@@ -90,20 +90,29 @@ def _error_detail(error: HTTPError) -> str:
 def send_message(
     message: str,
     api_base_url: str,
+    thread_id: str | None = None,
     *,
     timeout_seconds: float = 30.0,
     opener: OpenUrl = urlopen,
 ) -> AgentReply:
-    """Send one independent message to FastAPI and return its display fields."""
+    """Send one message and optionally continue an existing API conversation."""
 
     normalized = message.strip()
     if not normalized:
         raise ChatClientError("Message must not be blank.")
 
+    normalized_thread_id = thread_id.strip() if thread_id is not None else None
+    if thread_id is not None and not normalized_thread_id:
+        raise ChatClientError("The thread ID must not be blank.")
+
+    request_payload = {"message": normalized}
+    if normalized_thread_id is not None:
+        request_payload["thread_id"] = normalized_thread_id
+
     try:
         request = Request(
             agent_message_url(api_base_url),
-            data=json.dumps({"message": normalized}).encode("utf-8"),
+            data=json.dumps(request_payload).encode("utf-8"),
             headers={
                 "Accept": "application/json",
                 "Content-Type": "application/json",
@@ -147,12 +156,13 @@ def run_chat(
     output_function: OutputFunction = print,
     send_function: SendMessage = send_message,
 ) -> None:
-    """Run the presentation loop while keeping every backend turn independent."""
+    """Run one terminal session while reusing its backend conversation thread."""
 
     output_function("AI Appointment Assistant")
     output_function('Type "exit" to stop.')
-    output_function("Single-turn demo: each message starts a new conversation.")
+    output_function("Conversation memory is active for this terminal session.")
     output_function("")
+    thread_id: str | None = None
 
     while True:
         try:
@@ -170,10 +180,16 @@ def run_chat(
             continue
 
         try:
-            reply = send_function(message, api_base_url)
+            reply = send_function(message, api_base_url, thread_id)
         except ChatClientError as exc:
             output_function(f"Error: {exc}")
             continue
+
+        if thread_id is not None and reply.thread_id != thread_id:
+            output_function("Error: The API returned a different thread ID.")
+            continue
+
+        thread_id = reply.thread_id
 
         output_function(f"Agent: {reply.response}")
         output_function("")
@@ -183,7 +199,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse the optional API base URL without exposing application secrets."""
 
     parser = argparse.ArgumentParser(
-        description="Run the single-turn appointment-agent terminal demo."
+        description="Run the stateful appointment-agent terminal demo."
     )
     parser.add_argument(
         "--api-base-url",

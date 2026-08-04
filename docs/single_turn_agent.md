@@ -1,5 +1,9 @@
 # Single-turn Gemini agent
 
+> This document records the completed Phase 3 behavior. Phase 5 extends it with
+> application-managed conversation history; see
+> [`stateful_conversation.md`](stateful_conversation.md).
+
 This checkpoint adds one independent AI interaction. It intentionally has no
 conversation memory, checkpoint, booking tool, human approval, or scheduler.
 

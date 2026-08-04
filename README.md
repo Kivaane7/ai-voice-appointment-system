@@ -1,6 +1,6 @@
 # AI Voice Appointment System
 
-The current review set establishes the first three checkpoints of the Techorin AI Voice Appointment System: the service foundation, PostgreSQL persistence, and one independent single-turn AI interaction.
+This branch extends the reviewed Techorin foundation with Phase 5: application-managed, stateful multi-turn conversation. A client can create a conversation, reuse its returned thread ID, and provide stored user/assistant history to later Gemini turns.
 
 ## Product direction
 
@@ -45,11 +45,25 @@ infrastructure.
 
 The database-migrations phase additionally introduces PostgreSQL configuration, SQLAlchemy models for AI records, and a manually reviewed Alembic migration. See [`docs/database_migrations.md`](docs/database_migrations.md).
 
-The single-turn phase adds Gemini 3.5 Flash-Lite configuration, one compiled LangGraph introduction node, `POST /agent/message`, safe model-call logging, and AI interaction records. It creates a new thread for every request and has no conversation memory. See [`docs/single_turn_agent.md`](docs/single_turn_agent.md).
+The single-turn phase added Gemini 3.5 Flash-Lite configuration, one compiled LangGraph node, `POST /agent/message`, safe model-call logging, and AI interaction records. See [`docs/single_turn_agent.md`](docs/single_turn_agent.md).
 
 The terminal demonstration adds a thin interactive HTTP client at
-`scripts/chat_client.py`. It makes the existing checkpoint easier to show, but
-it does not add memory: every entered message still starts a new conversation.
+`scripts/chat_client.py`. Phase 5 stores the first returned `thread_id` in the
+running terminal process and sends it with later messages. The API loads the
+conversation's earlier user and assistant messages, reuses the same database
+conversation, and adds the introduction only to the first successful response.
+See [`docs/stateful_conversation.md`](docs/stateful_conversation.md).
+
+Phase 6A adds the checkpoint dependency and application-lifecycle seam. The
+Gemini model, temporary in-memory checkpointer, compiled graph, and shared agent
+service are now application-lifetime resources. Phase 6B maps each application
+conversation UUID to the matching LangGraph thread. Phase 6C adds a controlled
+test-only setup path for saver-owned PostgreSQL tables and verifies checkpoint
+durability across pool, saver, and graph reconstruction. Phase 6D verifies the
+same conversation and durable checkpoint thread across two complete FastAPI
+application lifecycles, including clean pool shutdown and isolated fresh
+threads. Normal startup still defaults to in-memory checkpoints. See
+[`docs/langgraph_checkpointing.md`](docs/langgraph_checkpointing.md).
 
 ## Requirements
 
@@ -93,8 +107,8 @@ Start the API in one terminal, then open another terminal in the project folder:
 .\.venv\Scripts\python.exe scripts\chat_client.py
 ```
 
-The client displays the current limitation explicitly and stops when you type
-`exit`. Configure a different backend when needed:
+The client keeps one conversation active until you type `exit`. Restart the
+client to begin another conversation. Configure a different backend when needed:
 
 ```powershell
 $env:APPOINTMENT_API_BASE_URL = "http://127.0.0.1:8000"
@@ -115,14 +129,20 @@ and must not contain embedded credentials, a query string, or a fragment.
 ## Run tests
 
 ```powershell
-pytest
+.\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
+
+PostgreSQL integration tests require the ignored local `TEST_DATABASE_URL` to
+target a database whose name ends in `_test`. Phase 6C explicitly reuses that
+protected test setting for checkpoint verification; it never falls back to the
+development database for saver setup. Phase 6D uses deterministic models for
+restart assertions and creates separate FastAPI application objects and
+checkpoint resources for the before- and after-restart lifecycles.
 
 ## Scope boundary
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- LangGraph checkpoint persistence and multi-turn memory
 - Appointment-domain features
 - Human-in-the-loop approval
 - Manual or scheduled triggers

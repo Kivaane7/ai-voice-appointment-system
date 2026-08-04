@@ -69,6 +69,33 @@ def test_send_message_posts_normalized_text_and_reads_reply() -> None:
     }
 
 
+def test_send_message_includes_existing_thread_id() -> None:
+    captured: dict[str, object] = {}
+
+    def fake_opener(request, *, timeout):
+        del timeout
+        captured["payload"] = json.loads(request.data.decode("utf-8"))
+        return FakeResponse(
+            {
+                "response": "Your name is Kivi.",
+                "thread_id": "existing-thread",
+            }
+        )
+
+    reply = send_message(
+        "What is my name?",
+        "http://127.0.0.1:8000",
+        "existing-thread",
+        opener=fake_opener,
+    )
+
+    assert captured["payload"] == {
+        "message": "What is my name?",
+        "thread_id": "existing-thread",
+    }
+    assert reply.thread_id == "existing-thread"
+
+
 def test_send_message_reports_fastapi_error_detail() -> None:
     error = HTTPError(
         url="http://127.0.0.1:8000/agent/message",
@@ -96,13 +123,24 @@ def test_send_message_reports_unavailable_backend() -> None:
 
 
 def test_run_chat_displays_responses_and_exits_cleanly() -> None:
-    entered = iter(["Hello", "What can you help with?", "exit"])
-    sent: list[tuple[str, str]] = []
+    entered = iter(
+        [
+            "My name is Asha and I need a consultation.",
+            "What is my name?",
+            "What did I say I needed?",
+            "exit",
+        ]
+    )
+    sent: list[tuple[str, str, str | None]] = []
     output: list[str] = []
 
-    def fake_send(message: str, api_base_url: str) -> AgentReply:
-        sent.append((message, api_base_url))
-        return AgentReply(response=f"Reply to {message}", thread_id="new-thread")
+    def fake_send(
+        message: str,
+        api_base_url: str,
+        thread_id: str | None,
+    ) -> AgentReply:
+        sent.append((message, api_base_url, thread_id))
+        return AgentReply(response=f"Reply to {message}", thread_id="thread-1")
 
     run_chat(
         "http://test-api",
@@ -112,11 +150,16 @@ def test_run_chat_displays_responses_and_exits_cleanly() -> None:
     )
 
     assert sent == [
-        ("Hello", "http://test-api"),
-        ("What can you help with?", "http://test-api"),
+        (
+            "My name is Asha and I need a consultation.",
+            "http://test-api",
+            None,
+        ),
+        ("What is my name?", "http://test-api", "thread-1"),
+        ("What did I say I needed?", "http://test-api", "thread-1"),
     ]
-    assert "Single-turn demo: each message starts a new conversation." in output
-    assert "Agent: Reply to Hello" in output
+    assert "Conversation memory is active for this terminal session." in output
+    assert "Agent: Reply to What is my name?" in output
     assert output[-1] == "Chat ended."
 
 
@@ -124,7 +167,11 @@ def test_run_chat_keeps_running_after_readable_client_error() -> None:
     entered = iter(["Hello", "exit"])
     output: list[str] = []
 
-    def failing_send(_message: str, _api_base_url: str) -> AgentReply:
+    def failing_send(
+        _message: str,
+        _api_base_url: str,
+        _thread_id: str | None,
+    ) -> AgentReply:
         raise ChatClientError("Cannot reach the API.")
 
     run_chat(
@@ -136,6 +183,63 @@ def test_run_chat_keeps_running_after_readable_client_error() -> None:
 
     assert "Error: Cannot reach the API." in output
     assert output[-1] == "Chat ended."
+
+
+def test_run_chat_retains_thread_after_recoverable_error() -> None:
+    entered = iter(["First", "Temporary failure", "Continue", "exit"])
+    supplied_threads: list[str | None] = []
+    call_number = 0
+
+    def sometimes_failing_send(
+        _message: str,
+        _api_base_url: str,
+        thread_id: str | None,
+    ) -> AgentReply:
+        nonlocal call_number
+        call_number += 1
+        supplied_threads.append(thread_id)
+        if call_number == 2:
+            raise ChatClientError("Temporary error.")
+        return AgentReply(response="Reply", thread_id="thread-1")
+
+    run_chat(
+        "http://test-api",
+        input_function=lambda _prompt: next(entered),
+        output_function=lambda _message: None,
+        send_function=sometimes_failing_send,
+    )
+
+    assert supplied_threads == [None, "thread-1", "thread-1"]
+
+
+def test_run_chat_rejects_changed_thread_id() -> None:
+    entered = iter(["First", "Second", "exit"])
+    output: list[str] = []
+    call_number = 0
+
+    def mismatched_send(
+        _message: str,
+        _api_base_url: str,
+        _thread_id: str | None,
+    ) -> AgentReply:
+        nonlocal call_number
+        call_number += 1
+        returned_thread = "thread-1" if call_number == 1 else "thread-2"
+        return AgentReply(response="Reply", thread_id=returned_thread)
+
+    run_chat(
+        "http://test-api",
+        input_function=lambda _prompt: next(entered),
+        output_function=output.append,
+        send_function=mismatched_send,
+    )
+
+    assert "Error: The API returned a different thread ID." in output
+
+
+def test_send_message_rejects_blank_thread_id() -> None:
+    with pytest.raises(ChatClientError, match="thread ID must not be blank"):
+        send_message("Hello", "http://127.0.0.1:8000", "   ")
 
 
 def test_agent_message_url_rejects_blank_base_url() -> None:
