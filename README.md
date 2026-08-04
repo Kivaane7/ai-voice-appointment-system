@@ -59,9 +59,10 @@ Gemini model, temporary in-memory checkpointer, compiled graph, and shared agent
 service are now application-lifetime resources. Phase 6B maps each application
 conversation UUID to the matching LangGraph thread. Phase 6C adds a controlled
 test-only setup path for saver-owned PostgreSQL tables and verifies checkpoint
-durability across pool, saver, and graph reconstruction. Normal startup still
-defaults to in-memory checkpoints, and full FastAPI restart recovery is not yet
-claimed. See
+durability across pool, saver, and graph reconstruction. Phase 6D verifies the
+same conversation and durable checkpoint thread across two complete FastAPI
+application lifecycles, including clean pool shutdown and isolated fresh
+threads. Normal startup still defaults to in-memory checkpoints. See
 [`docs/langgraph_checkpointing.md`](docs/langgraph_checkpointing.md).
 
 ## Requirements
@@ -134,13 +135,14 @@ and must not contain embedded credentials, a query string, or a fragment.
 PostgreSQL integration tests require the ignored local `TEST_DATABASE_URL` to
 target a database whose name ends in `_test`. Phase 6C explicitly reuses that
 protected test setting for checkpoint verification; it never falls back to the
-development database for saver setup.
+development database for saver setup. Phase 6D uses deterministic models for
+restart assertions and creates separate FastAPI application objects and
+checkpoint resources for the before- and after-restart lifecycles.
 
 ## Scope boundary
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- Full FastAPI restart/resume verification
 - Appointment-domain features
 - Human-in-the-loop approval
 - Manual or scheduled triggers

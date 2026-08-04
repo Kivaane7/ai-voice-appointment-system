@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
 from psycopg import connect
 import pytest
@@ -16,8 +17,11 @@ from sqlalchemy.orm import sessionmaker
 
 from app.agent import checkpoint
 from app.agent.graph import INTRODUCTION, build_conversation_graph
+from app.agent.runtime import create_agent_runtime
 from app.core.config import Settings
 from app.db.models import AIConversation, AIEvent, AIMessage
+from app.db.session import get_db_session
+from app.main import create_app
 from app.services.agent import (
     AgentExecutionError,
     ConversationAgentService,
@@ -54,6 +58,17 @@ class ContextModel:
                 f"Your name is {match.group(1)}."
                 if match
                 else "You have not told me your name."
+            )
+        elif latest == "What did I say I needed?":
+            match = re.search(
+                r"\bI need (?:an? )?([^.!?]+)",
+                human_text,
+                re.I,
+            )
+            text = (
+                f"You said that you needed {match.group(1)}."
+                if match
+                else "You have not told me what you need."
             )
         else:
             text = "I noted your appointment request."
@@ -290,6 +305,263 @@ def test_postgres_checkpoints_survive_resource_reconstruction() -> None:
         assert checkpoint_row_count(settings, unknown_thread) == 0
     finally:
         second_resource.close()
+        if created_thread_ids:
+            clean_checkpoint_threads(settings, created_thread_ids)
+            with session_factory.begin() as session:
+                session.execute(
+                    delete(AIConversation).where(
+                        AIConversation.thread_id.in_(created_thread_ids)
+                    )
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_fastapi_restart_resumes_durable_checkpoint_thread() -> None:
+    """Resume one API conversation across two complete app lifecycles."""
+
+    settings, application_url = require_checkpoint_test_settings()
+    checkpoint.setup_test_checkpoint_database(settings)
+    prepare_application_schema(application_url)
+    engine = create_engine(application_url)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    created_thread_ids: list[str] = []
+    lifecycle_observations: list[dict[str, object]] = []
+
+    def build_test_application():
+        observation: dict[str, object] = {}
+
+        def checkpoint_factory(runtime_settings: Settings):
+            resource = checkpoint.create_checkpoint_resource(runtime_settings)
+            observation["resource"] = resource
+            return resource
+
+        def model_factory(runtime_settings: Settings):
+            del runtime_settings
+            model = ContextModel()
+            observation["model"] = model
+            return model
+
+        def runtime_factory(runtime_settings: Settings):
+            runtime = create_agent_runtime(
+                runtime_settings,
+                checkpoint_factory=checkpoint_factory,
+                model_factory=model_factory,
+            )
+            observation["runtime"] = runtime
+            return runtime
+
+        application = create_app(settings, runtime_factory=runtime_factory)
+
+        def test_db_session():
+            with session_factory() as session:
+                yield session
+
+        application.dependency_overrides[get_db_session] = test_db_session
+        lifecycle_observations.append(observation)
+        return application, observation
+
+    first_application, first_observation = build_test_application()
+    first_thread_id: str | None = None
+    separate_thread_id: str | None = None
+    unknown_thread_id = str(uuid4())
+    first_conversation_id: int | None = None
+    first_versions: list[str] = []
+    first_resource = None
+    first_pool = None
+    first_runtime = None
+    first_graph = None
+    first_model = None
+    try:
+        with TestClient(first_application) as client:
+            first_response = client.post(
+                "/agent/message",
+                json={
+                    "message": "My name is Kivi and I need an appointment."
+                },
+            )
+            assert first_response.status_code == 200
+            first_payload = first_response.json()
+            first_thread_id = first_payload["thread_id"]
+            first_conversation_id = first_payload["conversation_id"]
+            created_thread_ids.append(first_thread_id)
+            assert first_payload["response"] == (
+                f"{INTRODUCTION} I noted your appointment request."
+            )
+
+            name_response = client.post(
+                "/agent/message",
+                json={
+                    "message": "What is my name?",
+                    "thread_id": first_thread_id,
+                },
+            )
+            assert name_response.status_code == 200
+            name_payload = name_response.json()
+            assert name_payload["conversation_id"] == first_conversation_id
+            assert name_payload["thread_id"] == first_thread_id
+            assert name_payload["response"] == "Your name is Kivi."
+            assert INTRODUCTION not in name_payload["response"]
+
+            first_resource = first_observation["resource"]
+            first_runtime = first_observation["runtime"]
+            first_model = first_observation["model"]
+            first_pool = first_resource.checkpointer.conn
+            first_graph = first_runtime.service._graph
+            first_versions = checkpoint_ids(
+                first_resource.checkpointer,
+                first_thread_id,
+            )
+            assert first_versions
+            assert first_resource.checkpointer.get_tuple(
+                checkpoint_config(first_thread_id)
+            ) is not None
+
+        assert first_application.state.agent_runtime is None
+        assert first_resource._closed is True
+        assert first_pool.closed is True
+
+        second_application, second_observation = build_test_application()
+        assert second_application is not first_application
+        with TestClient(second_application) as client:
+            second_resource = second_observation["resource"]
+            second_runtime = second_observation["runtime"]
+            second_model = second_observation["model"]
+            second_pool = second_resource.checkpointer.conn
+            second_graph = second_runtime.service._graph
+
+            assert second_runtime is not first_runtime
+            assert second_resource is not first_resource
+            assert second_resource.checkpointer is not first_resource.checkpointer
+            assert second_pool is not first_pool
+            assert second_graph is not first_graph
+            assert second_model is not first_model
+            assert second_resource.checkpointer.get_tuple(
+                checkpoint_config(first_thread_id)
+            ) is not None
+
+            need_response = client.post(
+                "/agent/message",
+                json={
+                    "message": "What did I say I needed?",
+                    "thread_id": first_thread_id,
+                },
+            )
+            assert need_response.status_code == 200
+            need_payload = need_response.json()
+            assert need_payload["conversation_id"] == first_conversation_id
+            assert need_payload["thread_id"] == first_thread_id
+            assert need_payload["response"] == (
+                "You said that you needed appointment."
+            )
+            assert INTRODUCTION not in need_payload["response"]
+
+            later_versions = checkpoint_ids(
+                second_resource.checkpointer,
+                first_thread_id,
+            )
+            assert len(later_versions) > len(first_versions)
+            assert later_versions[0] != first_versions[0]
+
+            separate_response = client.post(
+                "/agent/message",
+                json={"message": "What is my name?"},
+            )
+            assert separate_response.status_code == 200
+            separate_payload = separate_response.json()
+            separate_thread_id = separate_payload["thread_id"]
+            created_thread_ids.append(separate_thread_id)
+            assert separate_payload["conversation_id"] != first_conversation_id
+            assert separate_thread_id != first_thread_id
+            assert separate_payload["response"] == (
+                f"{INTRODUCTION} You have not told me your name."
+            )
+
+            unknown_response = client.post(
+                "/agent/message",
+                json={
+                    "message": "Please continue.",
+                    "thread_id": unknown_thread_id,
+                },
+            )
+            assert unknown_response.status_code == 404
+            assert unknown_response.json() == {
+                "detail": "Conversation thread was not found."
+            }
+            assert second_resource.checkpointer.get_tuple(
+                checkpoint_config(unknown_thread_id)
+            ) is None
+            assert checkpoint_row_count(settings, unknown_thread_id) == 0
+
+            visible_human_messages = [
+                message.content
+                for message in second_model.calls[0]
+                if isinstance(message, HumanMessage)
+            ]
+            assert visible_human_messages == [
+                "My name is Kivi and I need an appointment.",
+                "What is my name?",
+                "What did I say I needed?",
+            ]
+            separate_human_messages = [
+                message.content
+                for message in second_model.calls[1]
+                if isinstance(message, HumanMessage)
+            ]
+            assert separate_human_messages == ["What is my name?"]
+
+        assert second_application.state.agent_runtime is None
+        assert second_resource._closed is True
+        assert second_pool.closed is True
+        second_runtime.close()
+        assert second_resource._closed is True
+        assert second_pool.closed is True
+
+        with session_factory() as session:
+            conversation = session.scalar(
+                select(AIConversation).where(
+                    AIConversation.thread_id == first_thread_id
+                )
+            )
+            assert conversation is not None
+            assert conversation.id == first_conversation_id
+            messages = session.scalars(
+                select(AIMessage)
+                .where(AIMessage.conversation_id == first_conversation_id)
+                .order_by(AIMessage.id)
+            ).all()
+
+        assert [(message.role, message.content) for message in messages] == [
+            (
+                "user",
+                "My name is Kivi and I need an appointment.",
+            ),
+            (
+                "assistant",
+                f"{INTRODUCTION} I noted your appointment request.",
+            ),
+            ("user", "What is my name?"),
+            ("assistant", "Your name is Kivi."),
+            ("user", "What did I say I needed?"),
+            (
+                "assistant",
+                "You said that you needed appointment.",
+            ),
+        ]
+        assert sum(
+            message.content == "What did I say I needed?"
+            for message in messages
+        ) == 1
+        assert sum(
+            message.role == "assistant" and INTRODUCTION in message.content
+            for message in messages
+        ) == 1
+        assert len(lifecycle_observations) == 2
+    finally:
+        for observation in lifecycle_observations:
+            resource = observation.get("resource")
+            if resource is not None:
+                resource.close()
         if created_thread_ids:
             clean_checkpoint_threads(settings, created_thread_ids)
             with session_factory.begin() as session:

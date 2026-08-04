@@ -96,6 +96,46 @@ The integration tests use deterministic local models and unique UUIDs. Cleanup
 targets only checkpoint and application rows created by those UUIDs; application
 tables are not dropped or truncated by the Phase 6C tests.
 
+## Phase 6D full application restart verification
+
+Phase 6D verifies two independent FastAPI application lifecycles rather than
+reconstructing only the saver and graph. The integration test starts application
+A, creates a conversation through `POST /agent/message`, continues it once, and
+then exits the FastAPI lifespan. Shutdown closes pool A. Application B is a new
+FastAPI object with a new runtime, pool, saver, deterministic model, compiled
+graph, and service. It receives the same application thread UUID and continues
+the same conversation.
+
+The automated restart test proves:
+
+- application, runtime, pool, saver, graph, and model objects differ across the
+  two lifecycles;
+- the application conversation ID, application thread UUID, and LangGraph
+  `configurable.thread_id` remain the same;
+- checkpoint state exists before restart and later checkpoint versions are
+  written after restart;
+- ordered `ai_messages` remain authoritative model-visible history and the
+  current user message is supplied exactly once;
+- the introduction appears only on the first successful turn;
+- a separate conversation remains isolated;
+- a valid unknown UUID returns `404` and creates no checkpoint; and
+- both checkpoint pools close safely, including an idempotent second close.
+
+On 4 August 2026 (Asia/Colombo), a controlled local HTTP verification also ran
+two separate Uvicorn/FastAPI processes with the protected PostgreSQL checkpoint
+test database and a deterministic model. Lifecycle A answered the name recall
+question and shut down cleanly. Lifecycle B reused the same thread and
+conversation, answered that the user needed an appointment, and shut down
+cleanly. The checkpoint count advanced from 6 to 9, the six persisted message
+roles remained `user, assistant, user, assistant, user, assistant`, the
+introduction count remained one, and a fresh thread did not know the first
+thread's name. The two verification conversations and their checkpoint rows
+were removed afterward.
+
+This result does not claim that checkpoints are the sole source of conversational
+memory. Application `ai_messages` provide model-visible history; PostgreSQL
+LangGraph checkpoints independently provide durable workflow state.
+
 ## Configuration
 
 The default configuration is:
@@ -113,11 +153,11 @@ may use the deliberately selected runtime URL, but controlled table setup
 requires an explicit `_test` checkpoint URL and never uses the development URL.
 URLs and credentials must not be logged or returned by the API.
 
-## Phase 6D and decisions still requiring TL approval
+## Phase 6D completion and decisions still requiring TL approval
 
-Phase 6D must perform a controlled full FastAPI stop/start and prove that the
-same application thread resumes correctly. Resource reconstruction in tests is
-not described as a full server restart.
+The controlled FastAPI stop/start proof is complete locally. PostgreSQL
+checkpointing still remains opt-in, and nothing in Phase 6 automatically creates
+checkpoint tables during normal startup.
 
 - Existing database versus a separate checkpoint database
 - Controlled production setup command
