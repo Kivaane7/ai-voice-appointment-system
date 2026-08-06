@@ -5,7 +5,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Protocol
 
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.api.routes.agent import router as agent_router
 from app.api.routes.catalog import router as catalog_router
@@ -64,6 +67,15 @@ def create_app(
     application.include_router(agent_router)
     application.include_router(catalog_router)
     application.include_router(health_router)
+
+    demo_static_dir = Path(__file__).resolve().parent.parent / "static" / "demo"
+    if demo_static_dir.exists():
+        application.mount(
+            "/demo",
+            StaticFiles(directory=demo_static_dir, html=True),
+            name="demo",
+        )
+
     return application
 
 
