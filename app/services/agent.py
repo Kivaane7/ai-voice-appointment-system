@@ -141,12 +141,22 @@ class ConversationAgentService:
         )
 
         try:
+            graph_input: dict[str, object] = {
+                "history": history,
+                "user_message": user_message,
+                "include_introduction": include_introduction,
+            }
+            if getattr(self._graph, "_receptionist_tools_enabled", False):
+                graph_input.update(
+                    {
+                        "working_messages": [],
+                        "pending_tool_calls": [],
+                        "tool_rounds": 0,
+                        "tool_events": [],
+                    }
+                )
             graph_output = self._graph.invoke(
-                {
-                    "history": history,
-                    "user_message": user_message,
-                    "include_introduction": include_introduction,
-                },
+                graph_input,
                 config={
                     "configurable": {
                         "thread_id": str(conversation.thread_id),
@@ -177,6 +187,34 @@ class ConversationAgentService:
                 content=response,
             )
         )
+        tool_events = graph_output.get("tool_events", [])
+        if isinstance(tool_events, list):
+            for tool_event in tool_events:
+                if not isinstance(tool_event, dict):
+                    continue
+                tool_name = str(tool_event.get("tool_name", "unknown"))[:128]
+                result_status = str(
+                    tool_event.get("result_status", "unknown")
+                )[:64]
+                audit_status = (
+                    "failed"
+                    if tool_event.get("status") == "failed"
+                    else "succeeded"
+                )
+                session.add(
+                    AIEvent(
+                        conversation_id=conversation.id,
+                        event_type=f"tool_{result_status}"[:64],
+                        node_name=tool_name,
+                        model_name=None,
+                        status=audit_status,
+                        error_message=(
+                            "The read-only tool could not complete."
+                            if audit_status == "failed"
+                            else None
+                        ),
+                    )
+                )
         conversation.status = "completed"
         event.status = "succeeded"
         session.commit()

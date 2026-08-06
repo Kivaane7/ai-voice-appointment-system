@@ -1,0 +1,318 @@
+"""Persistence models for the appointment domain."""
+
+from __future__ import annotations
+
+from datetime import datetime, time
+
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Identity,
+    Integer,
+    String,
+    Text,
+    Time,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+
+
+class Location(Base):
+    """A physical or virtual location for an organisation."""
+
+    __tablename__ = "locations"
+    __table_args__ = (
+        UniqueConstraint(
+            "organisation_id",
+            "name",
+            name="uq_locations_organisation_name",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    address: Mapped[str | None] = mapped_column(Text)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    is_active: Mapped[bool] = mapped_column(default=True, server_default="true", nullable=False)
+
+
+class Service(Base):
+    """A bookable service offered by the organisation."""
+
+    __tablename__ = "services"
+    __table_args__ = (
+        UniqueConstraint(
+            "organisation_id",
+            "name",
+            name="uq_services_organisation_name",
+        ),
+        CheckConstraint(
+            "duration_minutes > 0",
+            name="positive_duration_minutes",
+        ),
+        CheckConstraint(
+            "price IS NULL OR price >= 0",
+            name="non_negative_price",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    price: Mapped[float | None] = mapped_column(Float)
+
+    is_active: Mapped[bool] = mapped_column(default=True, server_default="true", nullable=False)
+
+
+class Staff(Base):
+    """A staff member who provides services."""
+
+    __tablename__ = "staff"
+    __table_args__ = (
+        UniqueConstraint(
+            "organisation_id",
+            "name",
+            name="uq_staff_organisation_name",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+
+    is_active: Mapped[bool] = mapped_column(default=True, server_default="true", nullable=False)
+
+
+class StaffService(Base):
+    """Mapping of which staff can provide which services."""
+
+    __tablename__ = "staff_services"
+    __table_args__ = (
+        UniqueConstraint("staff_id", "service_id", name="uq_staff_services"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    staff_id: Mapped[int] = mapped_column(
+        ForeignKey("staff.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+
+class AvailabilityRule(Base):
+    """Recurring availability schedule for staff or locations."""
+
+    __tablename__ = "availability_rules"
+    __table_args__ = (
+        CheckConstraint(
+            "day_of_week BETWEEN 0 AND 6",
+            name="valid_day_of_week",
+        ),
+        CheckConstraint(
+            "end_time > start_time",
+            name="valid_availability_window",
+        ),
+        UniqueConstraint(
+            "organisation_id",
+            "staff_id",
+            "location_id",
+            "day_of_week",
+            "start_time",
+            "end_time",
+            name="uq_availability_rule_window",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    staff_id: Mapped[int] = mapped_column(
+        ForeignKey("staff.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    location_id: Mapped[int | None] = mapped_column(
+        ForeignKey("locations.id", ondelete="CASCADE"),
+        index=True,
+    )
+    day_of_week: Mapped[int] = mapped_column(Integer, nullable=False) # 0=Monday, 6=Sunday
+    start_time: Mapped[time] = mapped_column(Time, nullable=False)
+    end_time: Mapped[time] = mapped_column(Time, nullable=False)
+
+
+class BlockedPeriod(Base):
+    """One-off unavailabilities (holidays, leave, etc.)."""
+
+    __tablename__ = "blocked_periods"
+    __table_args__ = (
+        CheckConstraint(
+            "end_datetime > start_datetime",
+            name="valid_blocked_period",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    staff_id: Mapped[int | None] = mapped_column(
+        ForeignKey("staff.id", ondelete="CASCADE"),
+        index=True,
+    )
+    start_datetime: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_datetime: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(255))
+
+
+class Customer(Base):
+    """A customer making appointments."""
+
+    __tablename__ = "customers"
+    __table_args__ = (
+        UniqueConstraint("organisation_id", "phone", name="uq_customers_phone"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    phone: Mapped[str] = mapped_column(String(32), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(255))
+
+
+class Appointment(Base):
+    """A scheduled appointment."""
+
+    __tablename__ = "appointments"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('PENDING', 'CONFIRMED', 'COMPLETED', 'CANCELLED', 'NO_SHOW', 'RESCHEDULED')",
+            name="valid_status",
+        ),
+        CheckConstraint(
+            "end_time > start_time",
+            name="valid_appointment_window",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    customer_id: Mapped[int] = mapped_column(
+        ForeignKey("customers.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    service_id: Mapped[int] = mapped_column(
+        ForeignKey("services.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    staff_id: Mapped[int] = mapped_column(
+        ForeignKey("staff.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    location_id: Mapped[int | None] = mapped_column(
+        ForeignKey("locations.id", ondelete="RESTRICT"),
+        index=True,
+    )
+    reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="CONFIRMED")
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+
+class AppointmentStatusHistory(Base):
+    """Tracks state changes for appointments."""
+
+    __tablename__ = "appointment_status_history"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    appointment_id: Mapped[int] = mapped_column(
+        ForeignKey("appointments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class AppointmentHold(Base):
+    """Temporary lock on a slot during booking flow."""
+
+    __tablename__ = "appointment_holds"
+    __table_args__ = (
+        CheckConstraint(
+            "end_time > start_time",
+            name="valid_hold_window",
+        ),
+        UniqueConstraint(
+            "organisation_id",
+            "session_id",
+            name="uq_appointment_holds_organisation_session",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    staff_id: Mapped[int] = mapped_column(
+        ForeignKey("staff.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    session_id: Mapped[str] = mapped_column(String(128), nullable=False) # e.g. thread_id
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

@@ -10,9 +10,11 @@ from app.db.session import require_database_url
 
 def test_minimal_ai_tables_are_registered() -> None:
     assert set(Base.metadata.tables) == {
-        "ai_conversations",
-        "ai_messages",
-        "ai_events",
+        "ai_conversations", "ai_messages", "ai_events",
+        "organisations", "users",
+        "locations", "services", "staff", "staff_services",
+        "availability_rules", "blocked_periods", "customers",
+        "appointments", "appointment_status_history", "appointment_holds"
     }
 
 

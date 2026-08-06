@@ -8,6 +8,7 @@ from typing import Protocol
 from fastapi import FastAPI
 
 from app.api.routes.agent import router as agent_router
+from app.api.routes.catalog import router as catalog_router
 from app.api.routes.health import router as health_router
 from app.agent.runtime import AgentRuntime, create_agent_runtime
 from app.core.config import Settings, get_settings
@@ -61,6 +62,7 @@ def create_app(
     application.state.settings = app_settings
     application.state.agent_runtime = None
     application.include_router(agent_router)
+    application.include_router(catalog_router)
     application.include_router(health_router)
     return application
 

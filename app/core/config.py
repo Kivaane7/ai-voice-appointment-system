@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,6 +16,9 @@ class Settings(BaseSettings):
     app_env: str = "development"
     log_level: str = "INFO"
     log_file: Path = Path("logs/app.log")
+    demo_organisation_slug: str = "techorin-demo"
+    demo_business_timezone: str = "Asia/Colombo"
+    catalog_result_limit: int = Field(default=10, ge=1, le=50)
     database_url: SecretStr | None = None
     test_database_url: SecretStr | None = None
     database_echo: bool = False
@@ -44,6 +48,12 @@ class Settings(BaseSettings):
                 "CHECKPOINT_POOL_MAX_SIZE must be greater than or equal to "
                 "CHECKPOINT_POOL_MIN_SIZE."
             )
+        try:
+            ZoneInfo(self.demo_business_timezone)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(
+                "DEMO_BUSINESS_TIMEZONE must be a valid IANA timezone."
+            ) from exc
         return self
 
 
