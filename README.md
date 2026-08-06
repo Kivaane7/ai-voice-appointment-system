@@ -1,6 +1,10 @@
 # AI Voice Appointment System
 
-This branch extends the reviewed Techorin foundation with Phase 5: application-managed, stateful multi-turn conversation. A client can create a conversation, reuse its returned thread ID, and provide stored user/assistant history to later Gemini turns.
+This branch contains the reviewed Techorin foundation, stateful multi-turn
+conversation, durable LangGraph checkpoint verification, and a local
+read-only appointment-receptionist demo. The receptionist can safely discover
+services, staff, and future availability from PostgreSQL; appointment-changing
+actions are not enabled yet.
 
 ## Product direction
 
@@ -65,6 +69,11 @@ application lifecycles, including clean pool shutdown and isolated fresh
 threads. Normal startup still defaults to in-memory checkpoints. See
 [`docs/langgraph_checkpointing.md`](docs/langgraph_checkpointing.md).
 
+The read-only receptionist checkpoint adds one canonical system prompt,
+tenant-scoped service/staff/availability lookups, a bounded LangGraph tool loop,
+fictional idempotent demo data, and customer-safe verification endpoints. See
+[`docs/receptionist_readonly_demo.md`](docs/receptionist_readonly_demo.md).
+
 ## Requirements
 
 - Python 3.12
@@ -100,6 +109,14 @@ Open `http://127.0.0.1:8000/health`. The expected response is:
 Application logs are written to the console and to `logs/app.log` by default. The `logs` directory is excluded from Git.
 
 ## Run the terminal demonstration
+
+For the data-backed receptionist demo, first apply the reviewed migrations and
+seed the fictional catalog:
+
+```powershell
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\python.exe scripts\seed_demo_appointment_data.py
+```
 
 Start the API in one terminal, then open another terminal in the project folder:
 
@@ -143,7 +160,7 @@ checkpoint resources for the before- and after-restart lifecycles.
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- Appointment-domain features
+- Creating, cancelling, or rescheduling appointments
 - Human-in-the-loop approval
 - Manual or scheduled triggers
 - RAG, vector databases, and pgvector

@@ -9,7 +9,9 @@ from app.agent.checkpoint import (
 )
 from app.agent.graph import ChatModel, build_conversation_graph
 from app.agent.model import create_chat_model
+from app.agent.tools import create_readonly_receptionist_tools
 from app.core.config import Settings
+from app.db.session import get_session_factory
 from app.services.agent import ConversationAgentService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
@@ -40,9 +42,20 @@ def create_agent_runtime(
     checkpoint_resource = checkpoint_factory(settings)
     try:
         model = model_factory(settings)
+        tools = (
+            create_readonly_receptionist_tools(
+                session_factory=get_session_factory(),
+                organisation_slug=settings.demo_organisation_slug,
+                result_limit=settings.catalog_result_limit,
+            )
+            if callable(getattr(model, "bind_tools", None))
+            else []
+        )
         graph = build_conversation_graph(
             model,
             checkpoint_resource.checkpointer,
+            tools=tools,
+            business_timezone=settings.demo_business_timezone,
         )
         service = ConversationAgentService(
             graph=graph,

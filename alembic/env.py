@@ -7,7 +7,23 @@ from sqlalchemy import create_engine, pool
 
 from app.core.config import get_settings
 from app.db.base import Base
-from app.db.models import AIConversation, AIEvent, AIMessage  # noqa: F401
+from app.db.models import (
+    AIConversation,
+    AIEvent,
+    AIMessage,
+    Appointment,
+    AppointmentHold,
+    AppointmentStatusHistory,
+    AvailabilityRule,
+    BlockedPeriod,
+    Customer,
+    Location,
+    Organisation,
+    Service,
+    Staff,
+    StaffService,
+    User,
+)
 from app.db.session import require_database_url
 
 config = context.config

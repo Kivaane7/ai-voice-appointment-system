@@ -13,7 +13,12 @@ from sqlalchemy.engine import make_url
 from app.core.config import Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-EXPECTED_TABLES = {"ai_conversations", "ai_messages", "ai_events"}
+EXPECTED_TABLES = {
+    "ai_conversations", "ai_messages", "ai_events", "organisations", "users",
+    "locations", "services", "staff", "staff_services",
+    "availability_rules", "blocked_periods", "customers",
+    "appointments", "appointment_status_history", "appointment_holds"
+}
 
 
 def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
@@ -25,7 +30,7 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "20260730_0001"
+    assert scripts.get_current_head() == "8289af63910c"
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:
