@@ -251,6 +251,10 @@ class Appointment(Base):
             using="gist",
             name="excl_appointments_staff_active_overlap",
         ),
+        UniqueConstraint(
+            "booking_idempotency_key",
+            name="uq_appointments_booking_idempotency_key",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -279,6 +283,7 @@ class Appointment(Base):
         index=True,
     )
     reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    booking_idempotency_key: Mapped[str | None] = mapped_column(String(64))
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="CONFIRMED")

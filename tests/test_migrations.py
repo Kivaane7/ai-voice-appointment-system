@@ -30,7 +30,7 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "c83d5e3a8f21"
+    assert scripts.get_current_head() == "e4b9c7d2f610"
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:
@@ -52,6 +52,8 @@ def test_initial_migration_renders_postgresql_sql() -> None:
     assert "CREATE EXTENSION IF NOT EXISTS btree_gist" in rendered_sql
     assert "excl_appointments_staff_active_overlap" in rendered_sql
     assert "tstzrange(start_time, end_time, '[)') WITH &&" in rendered_sql
+    assert "booking_idempotency_key VARCHAR(64)" in rendered_sql
+    assert "uq_appointments_booking_idempotency_key" in rendered_sql
 
 
 def test_initial_migration_renders_reversible_downgrade_sql() -> None:

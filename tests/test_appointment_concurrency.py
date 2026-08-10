@@ -285,7 +285,7 @@ def test_migration_upgrade_reaches_current_head(booking_database) -> None:
 
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "c83d5e3a8f21"
+            "e4b9c7d2f610"
         )
         assert "appointments" in inspect(connection).get_table_names()
 
@@ -336,6 +336,12 @@ def test_other_tenant_with_different_staff_can_use_same_interval(
                 end_time=BASE_START + timedelta(hours=1),
                 status="CONFIRMED",
             )
+        )
+        other_id = other.id
+
+    with factory.begin() as session:
+        session.execute(
+            delete(Organisation).where(Organisation.id == other_id)
         )
 
 
