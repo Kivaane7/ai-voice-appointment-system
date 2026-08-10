@@ -14,7 +14,8 @@ def test_minimal_ai_tables_are_registered() -> None:
         "organisations", "users",
         "locations", "services", "staff", "staff_services",
         "availability_rules", "blocked_periods", "customers",
-        "appointments", "appointment_status_history", "appointment_holds"
+        "appointments", "appointment_status_history", "appointment_holds",
+        "appointment_operations"
     }
 
 

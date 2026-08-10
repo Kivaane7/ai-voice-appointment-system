@@ -13,6 +13,7 @@ from app.db.models.appointment import (
     Appointment,
     AppointmentStatusHistory,
     AppointmentHold,
+    AppointmentOperation,
 )
 
 __all__ = [
@@ -20,5 +21,6 @@ __all__ = [
     "Organisation", "User",
     "Location", "Service", "Staff", "StaffService",
     "AvailabilityRule", "BlockedPeriod", "Customer",
-    "Appointment", "AppointmentStatusHistory", "AppointmentHold"
+    "Appointment", "AppointmentStatusHistory", "AppointmentHold",
+    "AppointmentOperation",
 ]

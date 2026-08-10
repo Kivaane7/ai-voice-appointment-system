@@ -19,6 +19,7 @@ EXPECTED_TABLES = {
     "availability_rules", "blocked_periods", "customers",
     "appointments", "appointment_status_history", "appointment_holds"
 }
+EXPECTED_TABLES.add("appointment_operations")
 
 
 def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
@@ -30,7 +31,7 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "e4b9c7d2f610"
+    assert scripts.get_current_head() == "a1f2b3c4d5e6"
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:
@@ -54,6 +55,13 @@ def test_initial_migration_renders_postgresql_sql() -> None:
     assert "tstzrange(start_time, end_time, '[)') WITH &&" in rendered_sql
     assert "booking_idempotency_key VARCHAR(64)" in rendered_sql
     assert "uq_appointments_booking_idempotency_key" in rendered_sql
+    assert "CREATE TABLE appointment_operations" in rendered_sql
+    assert "uq_appointment_operations_idempotency_key" in rendered_sql
+    assert "valid_appointment_operation_type" in rendered_sql
+    assert "valid_appointment_operation_status" in rendered_sql
+    assert "CREATE INDEX ix_appointment_operations_organisation_id" in rendered_sql
+    assert "CREATE INDEX ix_appointment_operations_appointment_id" in rendered_sql
+    assert "CREATE INDEX ix_appointment_operations_result_appointment_id" in rendered_sql
 
 
 def test_initial_migration_renders_reversible_downgrade_sql() -> None:

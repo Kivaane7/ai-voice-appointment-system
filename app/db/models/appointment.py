@@ -293,6 +293,56 @@ class Appointment(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
 
 
+class AppointmentOperation(Base):
+    """Durable idempotency and outcome record for appointment mutations."""
+
+    __tablename__ = "appointment_operations"
+    __table_args__ = (
+        CheckConstraint(
+            "operation_type IN ('CANCEL', 'RESCHEDULE')",
+            name="valid_appointment_operation_type",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'SUCCEEDED', 'FAILED')",
+            name="valid_appointment_operation_status",
+        ),
+        UniqueConstraint(
+            "idempotency_key",
+            name="uq_appointment_operations_idempotency_key",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    appointment_id: Mapped[int] = mapped_column(
+        ForeignKey("appointments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    operation_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="PENDING",
+        server_default="PENDING",
+    )
+    result_appointment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("appointments.id", ondelete="SET NULL"),
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class AppointmentStatusHistory(Base):
     """Tracks state changes for appointments."""
 
