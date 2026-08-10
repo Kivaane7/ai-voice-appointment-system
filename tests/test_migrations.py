@@ -30,7 +30,7 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "8289af63910c"
+    assert scripts.get_current_head() == "c83d5e3a8f21"
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:
@@ -49,6 +49,9 @@ def test_initial_migration_renders_postgresql_sql() -> None:
     assert "ON DELETE CASCADE" in rendered_sql
     assert "CREATE INDEX ix_ai_messages_conversation_id" in rendered_sql
     assert "CREATE INDEX ix_ai_events_conversation_id" in rendered_sql
+    assert "CREATE EXTENSION IF NOT EXISTS btree_gist" in rendered_sql
+    assert "excl_appointments_staff_active_overlap" in rendered_sql
+    assert "tstzrange(start_time, end_time, '[)') WITH &&" in rendered_sql
 
 
 def test_initial_migration_renders_reversible_downgrade_sql() -> None:

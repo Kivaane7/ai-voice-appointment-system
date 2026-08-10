@@ -18,10 +18,22 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+
+APPOINTMENT_STATUSES = (
+    "PENDING",
+    "CONFIRMED",
+    "COMPLETED",
+    "CANCELLED",
+    "NO_SHOW",
+    "RESCHEDULED",
+)
+BLOCKING_APPOINTMENT_STATUSES = ("PENDING", "CONFIRMED")
 
 
 class Location(Base):
@@ -231,6 +243,13 @@ class Appointment(Base):
         CheckConstraint(
             "end_time > start_time",
             name="valid_appointment_window",
+        ),
+        ExcludeConstraint(
+            ("staff_id", "="),
+            (text("tstzrange(start_time, end_time, '[)')"), "&&"),
+            where=text("status IN ('PENDING', 'CONFIRMED')"),
+            using="gist",
+            name="excl_appointments_staff_active_overlap",
         ),
     )
 
