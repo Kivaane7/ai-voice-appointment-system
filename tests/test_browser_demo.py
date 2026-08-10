@@ -46,6 +46,20 @@ def test_demo_required_ui_controls_exist() -> None:
             assert element in html, f"Missing element {element} in index.html"
 
 
+def test_demo_transcript_container_contract() -> None:
+    """The browser demo must have one dedicated scrollable transcript container."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        html = response.text
+        assert html.count('id="chat-transcript"') == 1
+        assert 'class="chat-transcript"' in html
+        assert 'role="log"' in html
+        assert 'aria-label="Conversation Transcript"' in html
+
+
 def test_demo_static_stylesheet() -> None:
     """GET /demo/style.css returns the CSS stylesheet."""
 
@@ -80,6 +94,19 @@ def test_demo_js_sessionstorage_handling() -> None:
         assert 'sessionStorage.getItem("appointment_thread_id")' in js_text or "sessionStorage.getItem(STORAGE_KEY_THREAD)" in js_text
         assert 'sessionStorage.setItem("appointment_thread_id"' in js_text or "sessionStorage.setItem(STORAGE_KEY_THREAD" in js_text
         assert 'sessionStorage.removeItem("appointment_thread_id"' in js_text or "sessionStorage.removeItem(STORAGE_KEY_THREAD" in js_text
+
+
+def test_demo_js_scrolls_transcript_after_messages() -> None:
+    """Verify new messages scroll the transcript container, not the whole page."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function scrollTranscriptToLatest()" in js_text
+        assert "chatTranscript.scrollTop = chatTranscript.scrollHeight" in js_text
+        assert "window.scrollTo" not in js_text
 
 
 def test_demo_js_speech_recognition_does_not_auto_send() -> None:
@@ -130,9 +157,71 @@ def test_demo_ui_state_banner_rules() -> None:
         response = client.get("/demo/app.js")
         assert response.status_code == 200
         js_text = response.text
-        assert "bannerPermission.hidden = true;" in js_text
+        assert "function showUnsupportedWarning()" in js_text
+        assert "function showMicrophonePermissionWarning()" in js_text
+        assert "function clearMicrophonePermissionWarning()" in js_text
+        assert "bannerUnsupported.hidden = false;" in js_text
+        assert "bannerUnsupported.hidden = true;" in js_text
+        assert "bannerPermission.hidden = false;" in js_text
         assert 'event.error === "not-allowed"' in js_text
-        assert "bannerUnsupported.hidden" in js_text
+        assert 'event.error === "service-not-allowed"' in js_text
+
+
+def test_demo_permission_banner_not_shown_initially() -> None:
+    """Permission denied must not appear until the browser reports a permission error."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        html_response = client.get("/demo/")
+        js_response = client.get("/demo/app.js")
+        assert html_response.status_code == 200
+        assert js_response.status_code == 200
+        assert 'id="banner-permission" class="alert-banner alert-danger" hidden' in html_response.text
+        assert "clearMicrophonePermissionWarning();" in js_response.text
+
+
+def test_demo_permission_warning_only_for_permission_errors() -> None:
+    """Permission banner is tied to actual SpeechRecognition permission errors."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        error_handler = js_text.split("instance.onerror = function")[1].split("};")[0]
+        assert "showMicrophonePermissionWarning();" in error_handler
+        assert 'event.error === "not-allowed" || event.error === "service-not-allowed"' in error_handler
+
+
+def test_demo_successful_recognition_clears_permission_warning() -> None:
+    """Recognition start clears a stale permission-denied banner."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        onstart_block = js_text.split("instance.onstart = function")[1].split("};")[0]
+        assert "clearMicrophonePermissionWarning();" in onstart_block
+
+
+def test_demo_text_input_available_when_stt_unsupported() -> None:
+    """Unsupported STT disables speech controls while preserving text chat."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        html_response = client.get("/demo/")
+        js_response = client.get("/demo/app.js")
+        assert html_response.status_code == 200
+        assert js_response.status_code == 200
+        html = html_response.text
+        js_text = js_response.text
+        unsupported_block = js_text.split("if (!SpeechRecognition)")[1].split("return null;")[0]
+        assert "setSpeechRecognitionAvailable(false);" in unsupported_block
+        assert "btnStartSpeaking.disabled = true;" in unsupported_block
+        assert "btnStopListening.disabled = true;" in unsupported_block
+        assert 'id="message-input"' in html
+        assert 'id="btn-send"' in html
 
 
 def test_demo_ui_loading_indicator_rules() -> None:
@@ -143,8 +232,37 @@ def test_demo_ui_loading_indicator_rules() -> None:
         response = client.get("/demo/app.js")
         assert response.status_code == 200
         js_text = response.text
-        assert "loadingIndicator.hidden = true;" in js_text
-        assert 'loadingIndicator.setAttribute("aria-hidden", "true")' in js_text
+        assert "function setLoading(isLoading)" in js_text
+        assert "function resetRequestState()" in js_text
+        assert "setLoading(false);" in js_text
+        assert "setLoading(true);" in js_text
+        assert 'loadingIndicator.setAttribute("aria-hidden", String(!isLoading))' in js_text
+        assert "resetRequestState();" in js_text
+
+
+def test_demo_loading_indicator_hidden_in_initial_html() -> None:
+    """The thinking indicator starts hidden before JavaScript runs."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        assert 'id="loading-indicator" class="loading-bar" hidden aria-hidden="true"' in response.text
+
+
+def test_demo_css_preserves_useful_transcript_height_on_laptops() -> None:
+    """CSS keeps the transcript as the primary scroll container on common laptops."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/style.css")
+        assert response.status_code == 200
+        css_text = response.text
+        assert ".chat-section" in css_text
+        assert "min-height: 0;" in css_text
+        assert "overflow-y: auto;" in css_text
+        assert "@media (max-height: 820px)" in css_text
+        assert "horizontal" not in css_text.lower()
 
 
 def test_demo_route_without_trailing_slash() -> None:

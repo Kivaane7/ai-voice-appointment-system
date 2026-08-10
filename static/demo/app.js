@@ -36,14 +36,49 @@
   // Endpoint configuration - relative URL only
   const AGENT_MESSAGE_ENDPOINT = "/agent/message";
 
-  // Ensure loading indicator and permission banner are hidden on initial load
-  if (loadingIndicator) {
-    loadingIndicator.hidden = true;
-    loadingIndicator.setAttribute("aria-hidden", "true");
+  function setLoading(isLoading) {
+    loadingIndicator.hidden = !isLoading;
+    loadingIndicator.setAttribute("aria-hidden", String(!isLoading));
   }
-  if (bannerPermission) {
+
+  function showUnsupportedWarning() {
+    bannerUnsupported.hidden = false;
     bannerPermission.hidden = true;
   }
+
+  function showMicrophonePermissionWarning() {
+    bannerUnsupported.hidden = true;
+    bannerPermission.hidden = false;
+  }
+
+  function clearMicrophonePermissionWarning() {
+    bannerPermission.hidden = true;
+  }
+
+  function setSpeechRecognitionAvailable(isAvailable) {
+    if (isAvailable) {
+      bannerUnsupported.hidden = true;
+      return;
+    }
+
+    showUnsupportedWarning();
+  }
+
+  function resetRequestState() {
+    isSending = false;
+    btnSend.disabled = false;
+    messageInput.disabled = false;
+    setLoading(false);
+  }
+
+  function scrollTranscriptToLatest() {
+    window.requestAnimationFrame(function () {
+      chatTranscript.scrollTop = chatTranscript.scrollHeight;
+    });
+  }
+
+  setLoading(false);
+  clearMicrophonePermissionWarning();
 
   /**
    * Update Status Pill UI
@@ -87,8 +122,7 @@
     bubble.appendChild(textDiv);
     chatTranscript.appendChild(bubble);
 
-    // Scroll to bottom
-    chatTranscript.scrollTop = chatTranscript.scrollHeight;
+    scrollTranscriptToLatest();
   }
 
   /**
@@ -98,14 +132,13 @@
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      bannerUnsupported.hidden = false;
-      bannerPermission.hidden = true; // Never show unsupported & permission denied together
+      setSpeechRecognitionAvailable(false);
       btnStartSpeaking.disabled = true;
       btnStopListening.disabled = true;
       return null;
     }
 
-    bannerUnsupported.hidden = true;
+    setSpeechRecognitionAvailable(true);
 
     const instance = new SpeechRecognition();
     instance.continuous = false;
@@ -114,7 +147,7 @@
 
     instance.onstart = function () {
       isListening = true;
-      bannerPermission.hidden = true; // Clear permission warning on successful start
+      clearMicrophonePermissionWarning();
       btnStartSpeaking.disabled = true;
       btnStopListening.disabled = false;
       setStatus("listening", "Listening...");
@@ -151,8 +184,8 @@
       btnStopListening.disabled = true;
       voiceInterim.textContent = "";
 
-      if ((event.error === "not-allowed" || event.error === "service-not-allowed") && bannerUnsupported.hidden) {
-        bannerPermission.hidden = false;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        showMicrophonePermissionWarning();
         setStatus("error", "Mic Permission Denied");
       } else if (event.error !== "no-speech") {
         setStatus("ready", "Ready");
@@ -214,8 +247,7 @@
     messageInput.value = "";
     btnSend.disabled = true;
     messageInput.disabled = true;
-    loadingIndicator.hidden = false;
-    loadingIndicator.setAttribute("aria-hidden", "false");
+    setLoading(true);
     setStatus("sending", "Sending...");
 
     const payload = { message: trimmed };
@@ -276,11 +308,7 @@
       appendMessage("System Error", `Unable to process request: ${errorMessage}`);
       setStatus("error", "Backend Error");
     } finally {
-      isSending = false;
-      btnSend.disabled = false;
-      messageInput.disabled = false;
-      loadingIndicator.hidden = true;
-      loadingIndicator.setAttribute("aria-hidden", "true");
+      resetRequestState();
     }
   }
 
@@ -302,7 +330,8 @@
     chatTranscript.textContent = "";
     messageInput.value = "";
     voiceInterim.textContent = "";
-    bannerPermission.hidden = true;
+    clearMicrophonePermissionWarning();
+    setLoading(false);
 
     // Append default greeting
     appendMessage(
