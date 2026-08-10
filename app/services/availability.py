@@ -13,6 +13,7 @@ from app.db.models.appointment import (
     AppointmentHold,
     AvailabilityRule,
     BlockedPeriod,
+    Location,
     Service,
     Staff,
     StaffService,
@@ -30,7 +31,10 @@ class AvailableSlot:
 
     starts_at: datetime
     ends_at: datetime
+    staff_id: int
     staff_name: str
+    location_id: int | None
+    location_name: str | None
 
 
 def _overlaps(
@@ -144,6 +148,18 @@ class AvailabilityService:
         ).all()
         if not rules:
             return []
+        location_ids = {
+            rule.location_id for rule in rules if rule.location_id is not None
+        }
+        location_names = dict(
+            self._session.execute(
+                select(Location.id, Location.name).where(
+                    Location.organisation_id == self._organisation_id,
+                    Location.id.in_(location_ids),
+                    Location.is_active.is_(True),
+                )
+            ).all()
+        ) if location_ids else {}
 
         start_of_day = datetime.combine(
             requested_date,
@@ -235,7 +251,10 @@ class AvailabilityService:
                         AvailableSlot(
                             starts_at=current,
                             ends_at=slot_end,
+                            staff_id=rule.staff_id,
                             staff_name=staff_names[rule.staff_id],
+                            location_id=rule.location_id,
+                            location_name=location_names.get(rule.location_id),
                         )
                     )
                 current += timedelta(minutes=30)

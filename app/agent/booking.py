@@ -388,6 +388,8 @@ class BookingProposal(BaseModel):
 class BookingFlowState(BaseModel):
     """Serializable booking-flow state intended for later LangGraph storage."""
 
+    active: bool = False
+    organisation_id: int | None = None
     service_id: int | None = None
     service_name: str | None = None
     staff_id: int | None = None
@@ -398,6 +400,9 @@ class BookingFlowState(BaseModel):
     selected_slot: SelectedSlot | None = None
     proposal: BookingProposal | None = None
     confirmation_state: str | None = None
+    customer_name: str | None = None
+    customer_phone: str | None = None
+    identity_name_conflict: bool = False
 
     def on_service_change(
         self,
@@ -407,9 +412,20 @@ class BookingFlowState(BaseModel):
     ) -> "BookingFlowState":
         """Return state after changing service, clearing dependent context."""
 
-        return BookingFlowState(
-            service_id=service_id,
-            service_name=service_name.strip() if service_name else None,
+        return self.model_copy(
+            update={
+                "service_id": service_id,
+                "service_name": service_name.strip() if service_name else None,
+                "staff_id": None,
+                "staff_name": None,
+                "date_preference": None,
+                "time_preference": None,
+                "displayed_options": [],
+                "selected_slot": None,
+                "proposal": None,
+                "confirmation_state": None,
+            },
+            deep=True,
         )
 
     def on_date_change(self, selected_date: date | None) -> "BookingFlowState":

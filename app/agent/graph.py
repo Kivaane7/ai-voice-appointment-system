@@ -59,6 +59,7 @@ class AgentState(TypedDict):
     pending_booking_proposal: NotRequired[dict[str, object] | None]
     booking_decision: NotRequired[str | None]
     booking_events: NotRequired[list[dict[str, str]]]
+    application_response: NotRequired[str | None]
 
 
 class ChatModel(Protocol):
@@ -253,11 +254,18 @@ def build_conversation_graph(
         return "execute_readonly_tools" if state.get("pending_tool_calls") else END
 
     def route_start(state: AgentState) -> str:
-        return (
-            "prepare_booking_confirmation"
-            if state.get("pending_booking_proposal") is not None
-            else "respond_with_history"
-        )
+        if state.get("pending_booking_proposal") is not None:
+            return "prepare_booking_confirmation"
+        if state.get("application_response") is not None:
+            return "return_application_response"
+        return "respond_with_history"
+
+    def return_application_response(state: AgentState) -> dict[str, object]:
+        return {
+            "response": str(state.get("application_response", "")),
+            "application_response": None,
+            "booking_events": [],
+        }
 
     def prepare_booking_confirmation(state: AgentState) -> dict[str, object]:
         proposal = BookingProposal.model_validate(
@@ -265,6 +273,7 @@ def build_conversation_graph(
         )
         return {
             "response": booking_confirmation_summary(proposal),
+            "application_response": None,
             "booking_decision": None,
             "booking_events": [
                 {
@@ -378,8 +387,8 @@ def build_conversation_graph(
         updated = current.on_time_preference_change(None)
         return {
             "response": (
-                "No appointment was created. Tell me your preferred date and "
-                "whether you want morning, afternoon, or any available time."
+                "No appointment was created. Do you prefer morning, "
+                "afternoon, evening, or any available time?"
             ),
             "booking_flow": updated.model_dump(mode="json"),
             "pending_booking_proposal": None,
@@ -394,6 +403,7 @@ def build_conversation_graph(
     builder = StateGraph(AgentState)
     builder.add_node("respond_with_history", respond_with_history)
     builder.add_node("execute_readonly_tools", execute_readonly_tools)
+    builder.add_node("return_application_response", return_application_response)
     builder.add_node(
         "prepare_booking_confirmation",
         prepare_booking_confirmation,
@@ -407,6 +417,7 @@ def build_conversation_graph(
         route_start,
         {
             "prepare_booking_confirmation": "prepare_booking_confirmation",
+            "return_application_response": "return_application_response",
             "respond_with_history": "respond_with_history",
         },
     )
@@ -419,6 +430,7 @@ def build_conversation_graph(
         },
     )
     builder.add_edge("execute_readonly_tools", "respond_with_history")
+    builder.add_edge("return_application_response", END)
     builder.add_edge(
         "prepare_booking_confirmation",
         "await_booking_confirmation",

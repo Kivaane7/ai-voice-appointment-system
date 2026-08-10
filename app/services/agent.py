@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.agent.confirmation import parse_confirmation_decision
 from app.agent.graph import HistoryMessage
 from app.db.models import AIConversation, AIEvent, AIMessage
+from app.services.booking_conversation import BookingConversationService
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +59,12 @@ class ConversationAgentService:
         graph: AgentGraph,
         provider: str,
         model_name: str,
+        booking_conversation: BookingConversationService | None = None,
     ) -> None:
         self._graph = graph
         self._provider = provider
         self._model_name = model_name
+        self._booking_conversation = booking_conversation
 
     @staticmethod
     def _resolve_conversation(
@@ -196,6 +199,30 @@ class ConversationAgentService:
                     "user_message": user_message,
                     "include_introduction": include_introduction,
                 }
+                booking_turn = (
+                    self._booking_conversation.process(
+                        session=session,
+                        thread_id=str(conversation.thread_id),
+                        user_message=user_message,
+                        current_state=snapshot_values.get("booking_flow"),
+                    )
+                    if self._booking_conversation is not None
+                    else None
+                )
+                if booking_turn is not None:
+                    graph_input.update(
+                        {
+                            "booking_flow": booking_turn.booking_flow.model_dump(
+                                mode="json"
+                            ),
+                            "application_response": booking_turn.response,
+                            "pending_booking_proposal": (
+                                booking_turn.pending_proposal.model_dump(mode="json")
+                                if booking_turn.pending_proposal is not None
+                                else None
+                            ),
+                        }
+                    )
                 if getattr(self._graph, "_receptionist_tools_enabled", False):
                     graph_input.update(
                         {

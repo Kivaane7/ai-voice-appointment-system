@@ -286,3 +286,60 @@ def test_wrong_proposal_identity_never_executes_booking() -> None:
 
     assert output["response"].startswith("No appointment was created.")
     assert executor.proposals == []
+
+
+def test_slot_conflict_clears_stale_selection_without_false_success() -> None:
+    executor = RecordingBookingExecutor(status="SLOT_CONFLICT")
+    graph = build_conversation_graph(
+        StaticModel(),
+        InMemorySaver(),
+        booking_executor=executor,
+    )
+    proposal = make_proposal()
+    config = {"configurable": {"thread_id": proposal.thread_id}}
+    graph.invoke(proposal_input(proposal), config=config)
+
+    output = graph.invoke(
+        Command(
+            resume={
+                "decision": "CONFIRM",
+                "proposal_id": proposal.proposal_id,
+            }
+        ),
+        config=config,
+    )
+
+    flow = BookingFlowState.model_validate(output["booking_flow"])
+    assert output["response"].startswith("That slot is no longer available")
+    assert "confirmed" not in output["response"].casefold()
+    assert executor.proposals == [proposal]
+    assert flow.displayed_options == []
+    assert flow.selected_slot is None
+    assert flow.proposal is None
+
+
+def test_already_executed_maps_to_same_safe_confirmation() -> None:
+    executor = RecordingBookingExecutor(status="ALREADY_EXECUTED")
+    graph = build_conversation_graph(
+        StaticModel(),
+        InMemorySaver(),
+        booking_executor=executor,
+    )
+    proposal = make_proposal()
+    config = {"configurable": {"thread_id": proposal.thread_id}}
+    graph.invoke(proposal_input(proposal), config=config)
+
+    output = graph.invoke(
+        Command(
+            resume={
+                "decision": "CONFIRM",
+                "proposal_id": proposal.proposal_id,
+            }
+        ),
+        config=config,
+    )
+
+    assert output["response"] == (
+        "Your appointment has been confirmed. Reference: APT-DEMO-41."
+    )
+    assert executor.proposals == [proposal]
