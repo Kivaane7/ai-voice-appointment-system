@@ -14,9 +14,14 @@ from sqlalchemy.orm import sessionmaker
 
 from app.api.routes.catalog import router as catalog_router
 from app.core.config import Settings, get_settings
+from app.db.models.appointment import Service
 from app.db.models.tenancy import Organisation
 from app.db.session import get_db_session
-from app.services.catalog import CatalogService
+from app.services.catalog import (
+    AmbiguousServiceError,
+    CatalogService,
+    ServiceNotFoundError,
+)
 from scripts.seed_demo_appointment_data import _next_weekday, seed_demo_data
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +87,9 @@ def test_seed_is_idempotent_and_catalog_excludes_occupied_periods() -> None:
                 result_limit=20,
             )
             services = catalog.list_services()
+            fuzzy_service = catalog.resolve_service_for_booking(
+                "initial consultancy"
+            )
             staff = catalog.find_staff("Initial Consultation")
             slots = catalog.find_availability(
                 service_name="Initial Consultation",
@@ -94,6 +102,48 @@ def test_seed_is_idempotent_and_catalog_excludes_occupied_periods() -> None:
             "Follow-up Session",
             "Initial Consultation",
         ]
+        assert fuzzy_service.service_name == "Initial Consultation"
+        with factory() as session:
+            catalog = CatalogService(
+                session,
+                organisation_slug=settings.demo_organisation_slug,
+            )
+            with pytest.raises(ServiceNotFoundError):
+                catalog.resolve_service_for_booking("spaceship repair")
+
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            assert organisation_id is not None
+            session.add_all(
+                [
+                    Service(
+                        organisation_id=organisation_id,
+                        name="Initial Consult Alpha",
+                        duration_minutes=30,
+                        is_active=True,
+                    ),
+                    Service(
+                        organisation_id=organisation_id,
+                        name="Initial Consult Alphi",
+                        duration_minutes=30,
+                        is_active=True,
+                    ),
+                    Service(
+                        organisation_id=organisation_id,
+                        name="Inactive Consultancy",
+                        duration_minutes=30,
+                        is_active=False,
+                    ),
+                ]
+            )
+            session.flush()
+            with pytest.raises(AmbiguousServiceError):
+                catalog.resolve_service_for_booking("Initial Conslt Alpha")
+            with pytest.raises(ServiceNotFoundError):
+                catalog.resolve_service_for_booking("Inactive Consultancy")
         assert [member.display_name for member in staff] == [
             "Asha Perera",
             "Nimal Fernando",

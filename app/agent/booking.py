@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from hashlib import sha256
+import re
 from typing import Literal
 from uuid import uuid4
 
@@ -496,6 +497,20 @@ _ORDINALS: dict[str, int] = {
     "third": 3,
     "3rd": 3,
     "3": 3,
+    "fourth": 4,
+    "4th": 4,
+    "fifth": 5,
+    "5th": 5,
+    "sixth": 6,
+    "6th": 6,
+    "seventh": 7,
+    "7th": 7,
+    "eighth": 8,
+    "8th": 8,
+    "ninth": 9,
+    "9th": 9,
+    "tenth": 10,
+    "10th": 10,
 }
 
 
@@ -503,12 +518,39 @@ def resolve_displayed_slot_option(
     customer_choice: str,
     displayed_options: list[DisplayedSlotOption],
 ) -> DisplayedSlotOption:
-    """Resolve a small ordinal vocabulary to an exact displayed option."""
+    """Resolve one customer reference to an exact displayed option."""
 
     if not displayed_options:
         raise SlotSelectionError("No displayed options are available.")
-    ordinal = _ORDINALS.get(customer_choice.strip().lower())
-    if ordinal is None:
+    normalized = " ".join(
+        re.findall(r"[a-z0-9]+", customer_choice.casefold())
+    )
+    last_requested = bool(
+        re.search(
+            r"\b(?:last|final)(?:\s+(?:slot|option|one))?\b",
+            normalized,
+        )
+    )
+    explicit_ordinals = {
+        token_ordinal
+        for token, token_ordinal in _ORDINALS.items()
+        if re.search(rf"\b{re.escape(token)}\b", normalized)
+    }
+    if last_requested and explicit_ordinals:
+        raise SlotSelectionError("The slot selection was not recognized.")
+    if last_requested:
+        ordinal = max(option.ordinal for option in displayed_options)
+    else:
+        candidates = explicit_ordinals
+        for numeric in re.findall(
+            r"\b(?:option|slot|number)?\s*(\d+)(?:st|nd|rd|th)?\b",
+            normalized,
+        ):
+            candidates.add(int(numeric))
+        if len(candidates) != 1:
+            raise SlotSelectionError("The slot selection was not recognized.")
+        ordinal = candidates.pop()
+    if ordinal < 1:
         raise SlotSelectionError("The slot selection was not recognized.")
     matches = [option for option in displayed_options if option.ordinal == ordinal]
     if not matches:

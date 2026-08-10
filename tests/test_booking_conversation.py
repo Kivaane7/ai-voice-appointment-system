@@ -1,6 +1,7 @@
 """Protected integration tests for natural controlled booking conversation."""
 
 from datetime import date, datetime, timezone
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 from alembic import command
 from alembic.config import Config
 from langgraph.checkpoint.memory import InMemorySaver
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from psycopg import connect
 import pytest
 from sqlalchemy import create_engine, delete, func, select
@@ -17,6 +19,7 @@ from sqlalchemy.orm import sessionmaker
 from app.agent import checkpoint
 from app.agent.booking import BookingFlowState
 from app.agent.graph import build_conversation_graph
+from app.agent.tools import create_readonly_receptionist_tools
 from app.core.config import Settings
 from app.db.models import AIConversation
 from app.db.models.appointment import (
@@ -43,6 +46,79 @@ class FallbackModel:
     def invoke(self, input: object) -> object:
         del input
         return SimpleNamespace(text="I can help with appointment enquiries.")
+
+
+class DiscoveryBookingModel:
+    """Deterministic model for discovery-to-booking continuity tests."""
+
+    def bind_tools(self, tools):
+        self.tool_names = {item.name for item in tools}
+        return self
+
+    def invoke(self, messages):
+        latest = messages[-1]
+        if isinstance(latest, ToolMessage):
+            payload = json.loads(str(latest.content))
+            if latest.name == "list_services":
+                names = [item["name"] for item in payload["services"]]
+                return AIMessage(content="We offer " + ", ".join(names) + ".")
+            if latest.name == "find_staff":
+                return AIMessage(
+                    content="Asha Perera can help. Would you like availability?"
+                )
+            if latest.name == "find_availability":
+                lines = ["Available times:"]
+                for index, slot in enumerate(payload["slots"], start=1):
+                    lines.append(
+                        f"{index}. {slot['starts_at']} - {slot['staff_name']}"
+                    )
+                return AIMessage(content="\n".join(lines))
+
+        latest_user = next(
+            message.content
+            for message in reversed(messages)
+            if isinstance(message, HumanMessage)
+        ).casefold()
+        if "services" in latest_user:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "list_services",
+                        "args": {},
+                        "id": "services-1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        if "initial consultation" in latest_user:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "find_staff",
+                        "args": {"service_name": "Initial Consultation"},
+                        "id": "staff-1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        if "tomorrow" in latest_user:
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "find_availability",
+                        "args": {
+                            "service_name": "Initial Consultation",
+                            "requested_date": "2026-08-11",
+                        },
+                        "id": "availability-1",
+                        "type": "tool_call",
+                    }
+                ],
+            )
+        return AIMessage(content="Please tell me how I can help.")
 
 
 def require_booking_test_settings() -> tuple[Settings, str]:
@@ -131,6 +207,155 @@ def clean_checkpoint_thread(settings: Settings, thread_id: str) -> None:
                     f"DELETE FROM {table_name} WHERE thread_id = %s",
                     (thread_id,),
                 )
+
+
+@pytest.mark.integration
+def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    with factory() as session:
+        initial_appointment_count = session.scalar(
+            select(func.count()).select_from(Appointment)
+        )
+    tools = create_readonly_receptionist_tools(
+        session_factory=factory,
+        organisation_slug=settings.demo_organisation_slug,
+        result_limit=5,
+    )
+    graph = build_conversation_graph(
+        DiscoveryBookingModel(),
+        InMemorySaver(),
+        tools=tools,
+        business_timezone=settings.demo_business_timezone,
+        booking_executor=BookingExecutionService(
+            factory,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    service = ConversationAgentService(
+        graph=graph,
+        provider="test",
+        model_name="discovery-booking",
+        booking_conversation=BookingConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            business_timezone=settings.demo_business_timezone,
+            result_limit=5,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    try:
+        with factory() as session:
+            services = service.respond(
+                "What services do you offer?",
+                session=session,
+            )
+            staff = service.respond(
+                "Initial Consultation",
+                session=session,
+                thread_id=services.thread_id,
+            )
+            date_question = service.respond(
+                "yes",
+                session=session,
+                thread_id=services.thread_id,
+            )
+            availability = service.respond(
+                "tomorrow",
+                session=session,
+                thread_id=services.thread_id,
+            )
+
+        before_selection = graph.get_state(
+            {"configurable": {"thread_id": services.thread_id}}
+        )
+        discovery = BookingFlowState.model_validate(
+            before_selection.values["booking_discovery"]
+        )
+        expected_last = discovery.displayed_options[-1]
+
+        with factory() as session:
+            selection = service.respond(
+                "book the last slot",
+                session=session,
+                thread_id=services.thread_id,
+            )
+            isolated = service.respond(
+                "book the last slot",
+                session=session,
+            )
+
+            invalidation_start = service.respond(
+                "Initial Consultation",
+                session=session,
+            )
+            service.respond(
+                "yes",
+                session=session,
+                thread_id=invalidation_start.thread_id,
+            )
+            service.respond(
+                "tomorrow",
+                session=session,
+                thread_id=invalidation_start.thread_id,
+            )
+            service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=invalidation_start.thread_id,
+            )
+            invalidated_selection = service.respond(
+                "book the last slot",
+                session=session,
+                thread_id=invalidation_start.thread_id,
+            )
+
+        after_selection = graph.get_state(
+            {"configurable": {"thread_id": services.thread_id}}
+        )
+        booking_flow = BookingFlowState.model_validate(
+            after_selection.values["booking_flow"]
+        )
+
+        assert "Initial Consultation" in services.response
+        assert "Would you like availability" in staff.response
+        assert date_question.response == (
+            "What date would you like me to check for Initial Consultation?"
+        )
+        assert "available appointment times" in availability.response
+        assert selection.response == "What name should I use for this appointment?"
+        assert booking_flow.selected_slot is not None
+        assert booking_flow.selected_slot.displayed_option_fingerprint == (
+            expected_last.fingerprint
+        )
+        assert after_selection.values["booking_discovery"] is None
+        assert "current displayed availability list" in isolated.response
+        assert "current displayed availability list" in invalidated_selection.response
+        with factory() as session:
+            assert (
+                session.scalar(select(func.count()).select_from(Appointment))
+                == initial_appointment_count
+            )
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
 
 
 def complete_proposal(
@@ -296,6 +521,28 @@ def test_booking_collection_uses_structured_slots_and_does_not_infer_morning() -
         assert mismatch_flow.identity_name_conflict is True
         assert mismatch_flow.proposal is None
         assert mismatch_snapshot.next == ()
+
+        with factory() as session:
+            catalog_thread = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            service_list = service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=catalog_thread.thread_id,
+            )
+            fuzzy_choice = service.respond(
+                "initial consultancy",
+                session=session,
+                thread_id=catalog_thread.thread_id,
+            )
+
+        assert "Initial Consultation" in service_list.response
+        assert "Document Review" in service_list.response
+        assert fuzzy_choice.response == (
+            "What date would you prefer for Initial Consultation?"
+        )
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(

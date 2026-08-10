@@ -1,7 +1,9 @@
 """Tenant-scoped read-only appointment catalog services."""
 
 from dataclasses import asdict, dataclass
-from datetime import date, time
+from datetime import date, datetime, time
+from difflib import SequenceMatcher
+import re
 from typing import Literal
 
 from sqlalchemy import func, select
@@ -54,9 +56,23 @@ class AvailabilitySummary:
     starts_at: str
     ends_at: str
     staff_name: str
+    organisation_id: int | None = None
+    service_id: int | None = None
+    service_name: str | None = None
+    staff_id: int | None = None
+    location_id: int | None = None
+    location_name: str | None = None
+    starts_at_value: datetime | None = None
+    ends_at_value: datetime | None = None
 
     def as_dict(self) -> dict[str, object]:
-        return asdict(self)
+        # Internal identifiers support application-owned booking continuity,
+        # but they must never be returned to the customer or the model.
+        return {
+            "starts_at": self.starts_at,
+            "ends_at": self.ends_at,
+            "staff_name": self.staff_name,
+        }
 
 
 @dataclass(frozen=True)
@@ -136,20 +152,66 @@ class CatalogService:
         if exact is not None:
             return organisation, exact
 
-        partial = self._session.scalars(
-            base_query.where(Service.name.ilike(f"%{normalized}%"))
-            .order_by(Service.name, Service.id)
-            .limit(3)
+        services = self._session.scalars(
+            base_query.order_by(Service.name, Service.id)
         ).all()
-        if not partial:
+        normalized_term = self._normalize_service_name(normalized)
+        if not normalized_term:
             raise ServiceNotFoundError(
                 "No active service matched the requested name."
             )
-        if len(partial) > 1:
+
+        normalized_exact = [
+            service
+            for service in services
+            if self._normalize_service_name(service.name) == normalized_term
+        ]
+        if len(normalized_exact) == 1:
+            return organisation, normalized_exact[0]
+
+        partial = [
+            service
+            for service in services
+            if normalized_term in self._normalize_service_name(service.name)
+        ]
+        if len(partial) == 1:
+            return organisation, partial[0]
+        if len(partial) > 1 or len(normalized_exact) > 1:
             raise AmbiguousServiceError(
                 "More than one active service matched the requested name."
             )
-        return organisation, partial[0]
+
+        scored = sorted(
+            (
+                (
+                    SequenceMatcher(
+                        None,
+                        normalized_term,
+                        self._normalize_service_name(service.name),
+                    ).ratio(),
+                    service,
+                )
+                for service in services
+            ),
+            key=lambda item: (item[0], item[1].name.casefold(), item[1].id),
+        )
+        scored.reverse()
+        if not scored or scored[0][0] < 0.84:
+            raise ServiceNotFoundError(
+                "No active service matched the requested name."
+            )
+        if len(scored) > 1 and scored[1][0] >= 0.84:
+            if scored[0][0] - scored[1][0] < 0.08:
+                raise AmbiguousServiceError(
+                    "More than one active service matched the requested name."
+                )
+        return organisation, scored[0][1]
+
+    @staticmethod
+    def _normalize_service_name(value: str) -> str:
+        """Normalize customer service wording without inventing aliases."""
+
+        return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
 
     def find_staff(self, service_name: str) -> list[StaffSummary]:
         organisation, service = self._resolve_service(service_name)
@@ -216,6 +278,14 @@ class CatalogService:
                 starts_at=slot.starts_at.isoformat(),
                 ends_at=slot.ends_at.isoformat(),
                 staff_name=slot.staff_name,
+                organisation_id=organisation.id,
+                service_id=service.id,
+                service_name=service.name,
+                staff_id=slot.staff_id,
+                location_id=slot.location_id,
+                location_name=slot.location_name,
+                starts_at_value=slot.starts_at,
+                ends_at_value=slot.ends_at,
             )
             for slot in slots[: self._result_limit]
         ]

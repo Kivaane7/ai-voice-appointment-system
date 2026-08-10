@@ -2,12 +2,13 @@
 
 import logging
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Literal
 
 from langchain_core.tools import BaseTool, tool
 from sqlalchemy.orm import Session
 
+from app.agent.booking import BookingFlowState, DisplayedSlotOption
 from app.services.catalog import (
     AmbiguousServiceError,
     CatalogLookupError,
@@ -17,6 +18,19 @@ from app.services.catalog import (
 
 logger = logging.getLogger(__name__)
 SessionFactory = Callable[[], Session]
+
+
+class ReceptionistToolResult(dict[str, object]):
+    """Public tool result with application-only checkpoint context."""
+
+    def __init__(
+        self,
+        public_result: dict[str, object],
+        *,
+        booking_context: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(public_result)
+        self.booking_context = booking_context
 
 
 def create_readonly_receptionist_tools(
@@ -56,11 +70,16 @@ def create_readonly_receptionist_tools(
                 "message": "No active services were found.",
                 "services": [],
             }
-        return {
-            "status": "ok",
-            "count": len(services),
-            "services": [service.as_dict() for service in services],
-        }
+        return ReceptionistToolResult(
+            {
+                "status": "ok",
+                "count": len(services),
+                "services": [service.as_dict() for service in services],
+            },
+            booking_context=BookingFlowState.new_conversation().model_dump(
+                mode="json"
+            ),
+        )
 
     @tool
     def find_staff(service_name: str) -> dict[str, object]:
@@ -68,7 +87,11 @@ def create_readonly_receptionist_tools(
 
         try:
             with session_factory() as session:
-                staff = catalog(session).find_staff(service_name)
+                service_catalog = catalog(session)
+                selection = service_catalog.resolve_service_for_booking(
+                    service_name
+                )
+                staff = service_catalog.find_staff(selection.service_name)
         except AmbiguousServiceError:
             return {
                 "status": "clarification_required",
@@ -95,11 +118,19 @@ def create_readonly_receptionist_tools(
                 "message": "No active staff were assigned to that service.",
                 "staff": [],
             }
-        return {
-            "status": "ok",
-            "count": len(staff),
-            "staff": [member.as_dict() for member in staff],
-        }
+        discovery = BookingFlowState(
+            organisation_id=selection.organisation_id,
+            service_id=selection.service_id,
+            service_name=selection.service_name,
+        )
+        return ReceptionistToolResult(
+            {
+                "status": "ok",
+                "count": len(staff),
+                "staff": [member.as_dict() for member in staff],
+            },
+            booking_context=discovery.model_dump(mode="json"),
+        )
 
     @tool
     def find_availability(
@@ -118,8 +149,12 @@ def create_readonly_receptionist_tools(
             }
         try:
             with session_factory() as session:
-                slots = catalog(session).find_availability(
-                    service_name=service_name,
+                service_catalog = catalog(session)
+                selection = service_catalog.resolve_service_for_booking(
+                    service_name
+                )
+                slots = service_catalog.find_availability(
+                    service_name=selection.service_name,
                     requested_date=parsed_date,
                     time_of_day=time_of_day,
                 )
@@ -148,16 +183,55 @@ def create_readonly_receptionist_tools(
                 "status": "error",
                 "message": "Availability could not be checked.",
             }
+        generated_at = datetime.now(timezone.utc)
+        displayed_options = [
+            DisplayedSlotOption(
+                ordinal=index,
+                organisation_id=selection.organisation_id,
+                service_id=selection.service_id,
+                service_name=selection.service_name,
+                staff_id=slot.staff_id,
+                staff_name=slot.staff_name,
+                location_id=slot.location_id,
+                location_name=slot.location_name,
+                start_time=slot.starts_at_value,
+                end_time=slot.ends_at_value,
+                duration_minutes=int(
+                    (slot.ends_at_value - slot.starts_at_value).total_seconds()
+                    // 60
+                ),
+                generated_at=generated_at,
+            )
+            for index, slot in enumerate(slots, start=1)
+            if (
+                slot.staff_id is not None
+                and slot.starts_at_value is not None
+                and slot.ends_at_value is not None
+            )
+        ]
+        discovery = BookingFlowState(
+            organisation_id=selection.organisation_id,
+            service_id=selection.service_id,
+            service_name=selection.service_name,
+            date_preference=parsed_date,
+            time_preference=time_of_day or "any",
+            displayed_options=displayed_options,
+        )
         if not slots:
-            return {
+            public_result = {
                 "status": "no_results",
                 "message": "No matching available slots were found.",
                 "slots": [],
             }
-        return {
-            "status": "ok",
-            "count": len(slots),
-            "slots": [slot.as_dict() for slot in slots],
-        }
+        else:
+            public_result = {
+                "status": "ok",
+                "count": len(slots),
+                "slots": [slot.as_dict() for slot in slots],
+            }
+        return ReceptionistToolResult(
+            public_result,
+            booking_context=discovery.model_dump(mode="json"),
+        )
 
     return [list_services, find_staff, find_availability]

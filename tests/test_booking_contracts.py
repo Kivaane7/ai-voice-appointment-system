@@ -76,9 +76,37 @@ def test_ordinal_outside_range_is_rejected() -> None:
         resolve_displayed_slot_option("3", make_options()[:2])
 
 
-def test_unknown_ordinal_word_is_rejected() -> None:
-    with pytest.raises(SlotSelectionError, match="not recognized"):
+def test_known_ordinal_outside_displayed_range_is_rejected() -> None:
+    with pytest.raises(SlotSelectionError, match="out of range"):
         resolve_displayed_slot_option("fourth", make_options())
+
+
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "last",
+        "last slot",
+        "last one",
+        "the last one",
+        "final option",
+        "book the last slot",
+    ],
+)
+def test_last_option_phrases_resolve_only_from_displayed_options(choice: str) -> None:
+    assert resolve_displayed_slot_option(choice, make_options()).ordinal == 3
+
+
+def test_numeric_selection_supports_every_existing_displayed_option() -> None:
+    options = [make_option(index) for index in range(1, 7)]
+
+    assert resolve_displayed_slot_option("option 6", options).ordinal == 6
+
+
+def test_multiple_different_ordinals_are_rejected_as_ambiguous() -> None:
+    with pytest.raises(SlotSelectionError, match="not recognized"):
+        resolve_displayed_slot_option("first or second", make_options())
+    with pytest.raises(SlotSelectionError, match="not recognized"):
+        resolve_displayed_slot_option("first or last", make_options())
 
 
 def test_ordinal_selection_with_empty_options_is_rejected() -> None:

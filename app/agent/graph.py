@@ -67,7 +67,9 @@ class AgentState(TypedDict):
     pending_tool_calls: NotRequired[list[dict[str, object]]]
     tool_rounds: NotRequired[int]
     tool_events: NotRequired[list[ToolAuditEvent]]
+    tool_response: NotRequired[str | None]
     booking_flow: NotRequired[dict[str, object]]
+    booking_discovery: NotRequired[dict[str, object] | None]
     pending_booking_proposal: NotRequired[dict[str, object] | None]
     booking_decision: NotRequired[str | None]
     booking_events: NotRequired[list[dict[str, str]]]
@@ -230,6 +232,8 @@ def build_conversation_graph(
         working_messages = list(state.get("working_messages", []))
         audit_events = list(state.get("tool_events", []))
         tool_messages: list[ToolMessage] = []
+        booking_discovery = state.get("booking_discovery")
+        tool_response: str | None = None
 
         for index, call in enumerate(state.get("pending_tool_calls", [])):
             name = str(call.get("name", ""))
@@ -238,6 +242,9 @@ def build_conversation_graph(
             if not isinstance(arguments, dict):
                 arguments = {}
             tool = tools_by_name.get(name)
+            if name in {"list_services", "find_staff", "find_availability"}:
+                # A new catalog query invalidates any older selectable list.
+                booking_discovery = None
             if tool is None:
                 result: dict[str, object] = {
                     "status": "error",
@@ -246,6 +253,13 @@ def build_conversation_graph(
             else:
                 try:
                     raw_result = tool.invoke(arguments)
+                    private_context = getattr(
+                        raw_result,
+                        "booking_context",
+                        None,
+                    )
+                    if isinstance(private_context, dict):
+                        booking_discovery = private_context
                     result = (
                         raw_result
                         if isinstance(raw_result, dict)
@@ -261,6 +275,42 @@ def build_conversation_graph(
                     }
 
             result_status = str(result.get("status", "error"))
+            if name == "find_availability" and isinstance(
+                booking_discovery,
+                dict,
+            ):
+                discovery = BookingFlowState.model_validate(booking_discovery)
+                if result_status == "ok" and discovery.displayed_options:
+                    lines = [
+                        "Here are the available appointment times for "
+                        f"{discovery.service_name} on "
+                        f"{discovery.date_preference.isoformat()}:"
+                    ]
+                    for option in discovery.displayed_options:
+                        local_start = option.start_time.astimezone(
+                            ZoneInfo(business_timezone)
+                        )
+                        location = (
+                            f" at {option.location_name}"
+                            if option.location_name
+                            else ""
+                        )
+                        lines.append(
+                            f"{option.ordinal}. {local_start.strftime('%H:%M')} - "
+                            f"{option.staff_name}{location}"
+                        )
+                    lines.append(
+                        "Reply with an option number, its ordinal, or say the last option."
+                    )
+                    tool_response = "\n".join(lines)
+                elif result_status == "no_results":
+                    tool_response = str(
+                        result.get(
+                            "message",
+                            "No matching available slots were found.",
+                        )
+                    )
+
             count = result.get("count")
             audit_events.append(
                 ToolAuditEvent(
@@ -284,6 +334,27 @@ def build_conversation_graph(
             "working_messages": [*working_messages, *tool_messages],
             "pending_tool_calls": [],
             "tool_events": audit_events,
+            "booking_discovery": booking_discovery,
+            "tool_response": tool_response,
+        }
+
+    def route_after_tools(state: AgentState) -> str:
+        if state.get("tool_response") is not None:
+            return "return_tool_response"
+        return "respond_with_history"
+
+    def return_tool_response(state: AgentState) -> dict[str, object]:
+        answer = str(state.get("tool_response", ""))
+        response = (
+            f"{INTRODUCTION} {answer}"
+            if state["include_introduction"]
+            else answer
+        )
+        return {
+            "response": response,
+            "tool_response": None,
+            "working_messages": [],
+            "pending_tool_calls": [],
         }
 
     def route_after_assistant(state: AgentState) -> str:
@@ -697,6 +768,7 @@ def build_conversation_graph(
     builder = StateGraph(AgentState)
     builder.add_node("respond_with_history", respond_with_history)
     builder.add_node("execute_readonly_tools", execute_readonly_tools)
+    builder.add_node("return_tool_response", return_tool_response)
     builder.add_node("return_application_response", return_application_response)
     builder.add_node(
         "prepare_reschedule_confirmation",
@@ -748,7 +820,15 @@ def build_conversation_graph(
             END: END,
         },
     )
-    builder.add_edge("execute_readonly_tools", "respond_with_history")
+    builder.add_conditional_edges(
+        "execute_readonly_tools",
+        route_after_tools,
+        {
+            "return_tool_response": "return_tool_response",
+            "respond_with_history": "respond_with_history",
+        },
+    )
+    builder.add_edge("return_tool_response", END)
     builder.add_edge("return_application_response", END)
     builder.add_edge(
         "prepare_reschedule_confirmation",

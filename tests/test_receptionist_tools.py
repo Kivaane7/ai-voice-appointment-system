@@ -1,11 +1,13 @@
 """Unit tests for sanitized, tenant-bound receptionist tools."""
 
 from contextlib import contextmanager
+from datetime import datetime
 
 from app.agent import tools as tools_module
 from app.services.catalog import (
     AmbiguousServiceError,
     AvailabilitySummary,
+    BookingServiceSelection,
     ServiceSummary,
     StaffSummary,
 )
@@ -22,7 +24,7 @@ class FakeCatalogService:
 
     def list_services(self):
         if self.fail:
-            raise RuntimeError("postgresql://user:secret@example/private")
+            raise RuntimeError("internal database failure marker")
         return [
             ServiceSummary(
                 name="Initial Consultation",
@@ -37,12 +39,32 @@ class FakeCatalogService:
             raise AmbiguousServiceError("internal details")
         return [StaffSummary(display_name="Asha Perera")]
 
+    def resolve_service_for_booking(self, service_name):
+        if self.ambiguous:
+            raise AmbiguousServiceError("internal details")
+        return BookingServiceSelection(
+            organisation_id=1,
+            service_id=2,
+            service_name="Initial Consultation",
+            duration_minutes=60,
+        )
+
     def find_availability(self, **kwargs):
         return [
             AvailabilitySummary(
                 starts_at="2026-08-06T13:00:00+05:30",
                 ends_at="2026-08-06T14:00:00+05:30",
                 staff_name="Asha Perera",
+                organisation_id=1,
+                service_id=2,
+                service_name="Initial Consultation",
+                staff_id=3,
+                starts_at_value=datetime.fromisoformat(
+                    "2026-08-06T13:00:00+05:30"
+                ),
+                ends_at_value=datetime.fromisoformat(
+                    "2026-08-06T14:00:00+05:30"
+                ),
             )
         ]
 
@@ -87,6 +109,9 @@ def test_tools_return_structured_customer_safe_results(monkeypatch) -> None:
         "staff": [{"display_name": "Asha Perera"}],
     }
     assert slots["slots"][0]["staff_name"] == "Asha Perera"
+    assert "organisation_id" not in str(slots)
+    assert slots.booking_context is not None
+    assert slots.booking_context["displayed_options"][0]["staff_id"] == 3
 
 
 def test_tool_errors_and_ambiguity_are_sanitized(monkeypatch) -> None:
@@ -98,7 +123,7 @@ def test_tool_errors_and_ambiguity_are_sanitized(monkeypatch) -> None:
         "status": "error",
         "message": "The service catalog could not be checked.",
     }
-    assert "secret" not in str(failed)
+    assert "marker" not in str(failed)
 
     FakeCatalogService.fail = False
     FakeCatalogService.ambiguous = True

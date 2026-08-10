@@ -5,6 +5,7 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import INTRODUCTION, build_conversation_graph
+from app.agent.tools import ReceptionistToolResult
 
 
 class ToolCallingModel:
@@ -39,14 +40,17 @@ class ToolCallingModel:
 def list_services() -> dict[str, object]:
     """Return fictional active services for a deterministic test."""
 
-    return {
-        "status": "ok",
-        "count": 2,
-        "services": [
-            {"name": "Initial Consultation"},
-            {"name": "Document Review"},
-        ],
-    }
+    return ReceptionistToolResult(
+        {
+            "status": "ok",
+            "count": 2,
+            "services": [
+                {"name": "Initial Consultation"},
+                {"name": "Document Review"},
+            ],
+        },
+        booking_context={"service_id": 7, "displayed_options": []},
+    )
 
 
 def test_graph_executes_only_bound_readonly_tool_and_clears_working_state() -> None:
@@ -74,6 +78,10 @@ def test_graph_executes_only_bound_readonly_tool_and_clears_working_state() -> N
     assert model.bound_tool_names == ["list_services"]
     assert len(model.calls) == 2
     assert any(isinstance(message, ToolMessage) for message in model.calls[1])
+    tool_message = next(
+        message for message in model.calls[1] if isinstance(message, ToolMessage)
+    )
+    assert "service_id" not in str(tool_message.content)
     assert result["response"] == (
         f"{INTRODUCTION} We offer Initial Consultation and Document Review."
     )
@@ -87,6 +95,10 @@ def test_graph_executes_only_bound_readonly_tool_and_clears_working_state() -> N
             "result_count": 2,
         }
     ]
+    assert result["booking_discovery"] == {
+        "service_id": 7,
+        "displayed_options": [],
+    }
 
 
 class BookingBoundaryModel:

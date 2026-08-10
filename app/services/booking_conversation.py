@@ -54,9 +54,7 @@ class BookingConversationService:
     ) -> None:
         self._organisation_slug = organisation_slug
         self._timezone = ZoneInfo(business_timezone)
-        # The approved ordinal contract accepts first/second/third (or 1/2/3),
-        # so never display a choice the deterministic resolver cannot select.
-        self._result_limit = max(1, min(result_limit, 3))
+        self._result_limit = max(1, min(result_limit, 50))
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
 
     @staticmethod
@@ -66,6 +64,45 @@ class BookingConversationService:
             re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
         )
+
+    @staticmethod
+    def _is_service_catalog_request(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(
+                r"\b(?:what|which|list|show)\b.*\bservices?\b",
+                normalized,
+            )
+            or re.search(r"\bservices?\b.*\b(?:offer|available)\b", normalized)
+        )
+
+    @staticmethod
+    def _is_simple_affirmative(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return normalized in {"yes", "yeah", "yep", "sure", "okay", "ok"}
+
+    @staticmethod
+    def _looks_like_slot_selection(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(
+                r"\b(?:first|second|third|fourth|fifth|sixth|seventh|"
+                r"eighth|ninth|tenth|last|final)\b",
+                normalized,
+            )
+            or re.fullmatch(r"(?:option\s+|slot\s+)?\d+", normalized)
+            or re.search(r"\b(?:option|slot)\s+\d+\b", normalized)
+        )
+
+    @staticmethod
+    def _format_service_catalog(catalog: CatalogService) -> str:
+        services = catalog.list_services()
+        if not services:
+            return "No active services are available at the moment."
+        lines = ["Here are the services currently available:"]
+        lines.extend(f"- {service.name}" for service in services)
+        lines.append("Which service would you like to book?")
+        return "\n".join(lines)
 
     @dataclass(frozen=True)
     class BookingTurnFacts:
@@ -395,7 +432,7 @@ class BookingConversationService:
                 f"{option.ordinal}. {option.start_time.strftime('%H:%M')} - "
                 f"{option.staff_name}{location}"
             )
-        lines.append("Reply with first, second, third, or the option number.")
+        lines.append("Reply with an option number, its ordinal, or say the last option.")
         return BookingConversationResult(
             response="\n".join(lines),
             booking_flow=updated,
@@ -479,10 +516,13 @@ class BookingConversationService:
         thread_id: str,
         user_message: str,
         current_state: dict[str, object] | BookingFlowState | None,
+        discovery_state: dict[str, object] | BookingFlowState | None = None,
     ) -> BookingConversationResult | None:
         """Handle one booking collection turn or defer to the receptionist model."""
 
         state = BookingFlowState.model_validate(current_state or {})
+        discovery = BookingFlowState.model_validate(discovery_state or {})
+        continued_from_displayed_options = False
         unsupported = self._unsupported_lifecycle_response(user_message)
         if unsupported is not None and not state.active:
             return BookingConversationResult(unsupported, state)
@@ -493,12 +533,37 @@ class BookingConversationService:
                     state,
                 )
 
+            if (
+                self._is_simple_affirmative(user_message)
+                and discovery.service_id is not None
+                and discovery.service_name is not None
+                and not discovery.displayed_options
+            ):
+                return BookingConversationResult(
+                    f"What date would you like me to check for {discovery.service_name}?",
+                    state,
+                )
+
+            if self._looks_like_slot_selection(user_message):
+                if not discovery.displayed_options:
+                    return BookingConversationResult(
+                        "I do not have a current displayed availability list to select from. "
+                        "Please check availability first.",
+                        state,
+                    )
+                state = discovery.model_copy(update={"active": True}, deep=True)
+                continued_from_displayed_options = True
+
             # If the user message contains booking verbs (e.g. "book") or a
             # full booking intent mentioning "appointment", attempt a
             # conservative deterministic extraction. If neither is present,
             # defer to the generic receptionist model.
             verb_match = re.search(r"\b(book|schedule|make)\b", user_message, flags=re.IGNORECASE)
-            if not self._is_booking_intent(user_message) and not verb_match:
+            if (
+                not state.active
+                and not self._is_booking_intent(user_message)
+                and not verb_match
+            ):
                 return None
 
             catalog = CatalogService(
@@ -510,7 +575,8 @@ class BookingConversationService:
             # If no deterministic facts were found, ask for the service and
             # activate the booking flow so subsequent turns are collected.
             if (
-                facts.service_id is None
+                not continued_from_displayed_options
+                and facts.service_id is None
                 and facts.date is None
                 and facts.time_preference is None
             ):
@@ -526,6 +592,12 @@ class BookingConversationService:
             organisation_slug=self._organisation_slug,
             result_limit=self._result_limit,
         )
+        if self._is_service_catalog_request(user_message):
+            try:
+                response = self._format_service_catalog(catalog)
+            except CatalogLookupError:
+                response = "The service catalog could not be checked right now."
+            return BookingConversationResult(response, state)
         service_change = re.fullmatch(
             r"\s*change\s+(?:the\s+)?service(?:\s+to)?\s+(.+?)\s*[.!]?\s*",
             user_message,

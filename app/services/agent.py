@@ -316,6 +316,9 @@ class ConversationAgentService:
                         thread_id=str(conversation.thread_id),
                         user_message=user_message,
                         current_state=snapshot_values.get("booking_flow"),
+                        discovery_state=snapshot_values.get(
+                            "booking_discovery"
+                        ),
                     )
                     if self._booking_conversation is not None
                     and cancellation_turn is None
@@ -372,6 +375,8 @@ class ConversationAgentService:
                             ),
                         }
                     )
+                    if booking_turn.booking_flow.active:
+                        graph_input["booking_discovery"] = None
                 if getattr(self._graph, "_receptionist_tools_enabled", False):
                     graph_input.update(
                         {
