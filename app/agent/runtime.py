@@ -13,6 +13,7 @@ from app.agent.tools import create_readonly_receptionist_tools
 from app.core.config import Settings
 from app.db.session import get_session_factory
 from app.services.agent import ConversationAgentService
+from app.services.booking import BookingExecutionService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
 ModelFactory = Callable[[Settings], ChatModel]
@@ -56,6 +57,7 @@ def create_agent_runtime(
             checkpoint_resource.checkpointer,
             tools=tools,
             business_timezone=settings.demo_business_timezone,
+            booking_executor=BookingExecutionService(get_session_factory()),
         )
         service = ConversationAgentService(
             graph=graph,

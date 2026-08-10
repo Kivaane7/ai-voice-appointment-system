@@ -15,8 +15,15 @@ from langchain_core.messages import (
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import interrupt
 
+from app.agent.booking import BookingFlowState, BookingProposal
+from app.agent.confirmation import (
+    booking_confirmation_payload,
+    booking_confirmation_summary,
+)
 from app.agent.prompts import build_receptionist_system_prompt
+from app.services.booking import BookingResult
 
 INTRODUCTION = "Hello, I'm the AI appointment assistant."
 
@@ -48,6 +55,10 @@ class AgentState(TypedDict):
     pending_tool_calls: NotRequired[list[dict[str, object]]]
     tool_rounds: NotRequired[int]
     tool_events: NotRequired[list[ToolAuditEvent]]
+    booking_flow: NotRequired[dict[str, object]]
+    pending_booking_proposal: NotRequired[dict[str, object] | None]
+    booking_decision: NotRequired[str | None]
+    booking_events: NotRequired[list[dict[str, str]]]
 
 
 class ChatModel(Protocol):
@@ -62,6 +73,13 @@ class ToolBindableChatModel(ChatModel, Protocol):
 
     def bind_tools(self, tools: list[BaseTool]) -> ChatModel:
         """Return a model configured with only the supplied tools."""
+
+
+class BookingExecutor(Protocol):
+    """Application-owned write boundary captured outside the model tool list."""
+
+    def execute(self, proposal: BookingProposal) -> BookingResult:
+        """Execute one previously confirmed booking proposal."""
 
 
 class AgentResponseError(RuntimeError):
@@ -105,6 +123,7 @@ def build_conversation_graph(
     tools: list[BaseTool] | None = None,
     business_timezone: str = "Asia/Colombo",
     max_tool_rounds: int = 3,
+    booking_executor: BookingExecutor | None = None,
 ):
     """Compile a history-aware model call and bounded read-only tool loop."""
 
@@ -233,10 +252,164 @@ def build_conversation_graph(
     def route_after_assistant(state: AgentState) -> str:
         return "execute_readonly_tools" if state.get("pending_tool_calls") else END
 
+    def route_start(state: AgentState) -> str:
+        return (
+            "prepare_booking_confirmation"
+            if state.get("pending_booking_proposal") is not None
+            else "respond_with_history"
+        )
+
+    def prepare_booking_confirmation(state: AgentState) -> dict[str, object]:
+        proposal = BookingProposal.model_validate(
+            state["pending_booking_proposal"]
+        )
+        return {
+            "response": booking_confirmation_summary(proposal),
+            "booking_decision": None,
+            "booking_events": [
+                {
+                    "event_type": "booking_confirmation_requested",
+                    "status": "succeeded",
+                }
+            ],
+        }
+
+    def await_booking_confirmation(state: AgentState) -> dict[str, object]:
+        proposal = BookingProposal.model_validate(
+            state["pending_booking_proposal"]
+        )
+        resumed = interrupt(booking_confirmation_payload(proposal))
+        decision = resumed.get("decision") if isinstance(resumed, dict) else None
+        proposal_id = resumed.get("proposal_id") if isinstance(resumed, dict) else None
+        if proposal_id != proposal.proposal_id:
+            decision = "AMBIGUOUS"
+        if decision not in {"CONFIRM", "REJECT", "CHANGE"}:
+            decision = "AMBIGUOUS"
+        return {"booking_decision": decision}
+
+    def route_after_booking_confirmation(state: AgentState) -> str:
+        decision = state.get("booking_decision")
+        if decision == "CONFIRM":
+            return "execute_confirmed_booking"
+        if decision == "REJECT":
+            return "reject_booking"
+        return "change_booking"
+
+    def execute_confirmed_booking(state: AgentState) -> dict[str, object]:
+        proposal = BookingProposal.model_validate(
+            state["pending_booking_proposal"]
+        )
+        if booking_executor is None:
+            result = BookingResult(
+                status="FAILED",
+                message="The appointment could not be created.",
+            )
+        else:
+            result = booking_executor.execute(proposal)
+        event_status = "succeeded" if result.status in {
+            "SUCCESS",
+            "ALREADY_EXECUTED",
+        } else "failed"
+        event_type = {
+            "SUCCESS": "booking_execution_succeeded",
+            "ALREADY_EXECUTED": "booking_execution_succeeded",
+            "SLOT_CONFLICT": "booking_slot_conflict",
+        }.get(result.status, "booking_execution_failed")
+        if result.status in {"SUCCESS", "ALREADY_EXECUTED"}:
+            response = (
+                "Your appointment has been confirmed. "
+                f"Reference: {result.appointment_reference}."
+            )
+            booking_flow = BookingFlowState.new_conversation().model_dump(
+                mode="json"
+            )
+        elif result.status == "SLOT_CONFLICT":
+            response = (
+                "That slot is no longer available. Please choose another time."
+            )
+            current = BookingFlowState.model_validate(
+                state.get("booking_flow", {})
+            )
+            booking_flow = current.on_time_preference_change(None).model_dump(
+                mode="json"
+            )
+        elif result.status == "CUSTOMER_CONFLICT":
+            response = (
+                "I could not safely verify the customer details. "
+                "Please provide the name and phone number again."
+            )
+            booking_flow = state.get("booking_flow", {})
+        else:
+            response = result.message
+            booking_flow = state.get("booking_flow", {})
+        return {
+            "response": response,
+            "booking_flow": booking_flow,
+            "pending_booking_proposal": None,
+            "booking_events": [
+                {
+                    "event_type": "booking_confirmation_approved",
+                    "status": "succeeded",
+                },
+                {"event_type": event_type, "status": event_status},
+            ],
+        }
+
+    def reject_booking(state: AgentState) -> dict[str, object]:
+        current = BookingFlowState.model_validate(state.get("booking_flow", {}))
+        updated = current.model_copy(
+            update={"proposal": None, "confirmation_state": "rejected"},
+            deep=True,
+        )
+        return {
+            "response": "I have not created the appointment.",
+            "booking_flow": updated.model_dump(mode="json"),
+            "pending_booking_proposal": None,
+            "booking_events": [
+                {
+                    "event_type": "booking_confirmation_rejected",
+                    "status": "succeeded",
+                }
+            ],
+        }
+
+    def change_booking(state: AgentState) -> dict[str, object]:
+        current = BookingFlowState.model_validate(state.get("booking_flow", {}))
+        updated = current.on_time_preference_change(None)
+        return {
+            "response": (
+                "No appointment was created. Tell me your preferred date and "
+                "whether you want morning, afternoon, or any available time."
+            ),
+            "booking_flow": updated.model_dump(mode="json"),
+            "pending_booking_proposal": None,
+            "booking_events": [
+                {
+                    "event_type": "booking_confirmation_changed",
+                    "status": "succeeded",
+                }
+            ],
+        }
+
     builder = StateGraph(AgentState)
     builder.add_node("respond_with_history", respond_with_history)
     builder.add_node("execute_readonly_tools", execute_readonly_tools)
-    builder.add_edge(START, "respond_with_history")
+    builder.add_node(
+        "prepare_booking_confirmation",
+        prepare_booking_confirmation,
+    )
+    builder.add_node("await_booking_confirmation", await_booking_confirmation)
+    builder.add_node("execute_confirmed_booking", execute_confirmed_booking)
+    builder.add_node("reject_booking", reject_booking)
+    builder.add_node("change_booking", change_booking)
+    builder.add_conditional_edges(
+        START,
+        route_start,
+        {
+            "prepare_booking_confirmation": "prepare_booking_confirmation",
+            "respond_with_history": "respond_with_history",
+        },
+    )
     builder.add_conditional_edges(
         "respond_with_history",
         route_after_assistant,
@@ -246,6 +419,22 @@ def build_conversation_graph(
         },
     )
     builder.add_edge("execute_readonly_tools", "respond_with_history")
+    builder.add_edge(
+        "prepare_booking_confirmation",
+        "await_booking_confirmation",
+    )
+    builder.add_conditional_edges(
+        "await_booking_confirmation",
+        route_after_booking_confirmation,
+        {
+            "execute_confirmed_booking": "execute_confirmed_booking",
+            "reject_booking": "reject_booking",
+            "change_booking": "change_booking",
+        },
+    )
+    builder.add_edge("execute_confirmed_booking", END)
+    builder.add_edge("reject_booking", END)
+    builder.add_edge("change_booking", END)
     compiled_graph = builder.compile(checkpointer=checkpointer)
     setattr(compiled_graph, "_receptionist_tools_enabled", bool(approved_tools))
     return compiled_graph

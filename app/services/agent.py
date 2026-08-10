@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from typing import Protocol
 from uuid import uuid4
 
+from langgraph.types import Command
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.agent.confirmation import parse_confirmation_decision
 from app.agent.graph import HistoryMessage
 from app.db.models import AIConversation, AIEvent, AIMessage
 
@@ -23,6 +25,9 @@ class AgentGraph(Protocol):
         config: object | None = None,
     ) -> dict[str, object]:
         """Execute one graph turn."""
+
+    def get_state(self, config: object) -> object:
+        """Return the checkpoint snapshot for one thread."""
 
 
 class AgentExecutionError(RuntimeError):
@@ -117,6 +122,11 @@ class ConversationAgentService:
         )
         conversation.status = "active"
 
+        graph_config = {
+            "configurable": {
+                "thread_id": str(conversation.thread_id),
+            }
+        }
         session.add(
             AIMessage(
                 conversation_id=conversation.id,
@@ -141,28 +151,64 @@ class ConversationAgentService:
         )
 
         try:
-            graph_input: dict[str, object] = {
-                "history": history,
-                "user_message": user_message,
-                "include_introduction": include_introduction,
-            }
-            if getattr(self._graph, "_receptionist_tools_enabled", False):
-                graph_input.update(
-                    {
-                        "working_messages": [],
-                        "pending_tool_calls": [],
-                        "tool_rounds": 0,
-                        "tool_events": [],
-                    }
-                )
-            graph_output = self._graph.invoke(
-                graph_input,
-                config={
-                    "configurable": {
-                        "thread_id": str(conversation.thread_id),
-                    }
-                },
+            get_state = getattr(self._graph, "get_state", None)
+            snapshot = get_state(graph_config) if callable(get_state) else None
+            snapshot_values = getattr(snapshot, "values", {}) or {}
+            snapshot_tasks = getattr(snapshot, "tasks", ()) or ()
+            has_pending_interrupt = any(
+                getattr(task, "interrupts", ()) for task in snapshot_tasks
             )
+            pending_proposal = snapshot_values.get(
+                "pending_booking_proposal"
+            )
+            if has_pending_interrupt:
+                event.event_type = "booking_confirmation_resume"
+                event.node_name = "await_booking_confirmation"
+            if has_pending_interrupt:
+                decision = parse_confirmation_decision(user_message)
+                if decision == "AMBIGUOUS":
+                    graph_output = {
+                        "response": (
+                            "Please say 'confirm booking' if you would like me "
+                            "to create this appointment, or tell me what you "
+                            "would like to change."
+                        ),
+                        "booking_events": [],
+                    }
+                else:
+                    proposal_id = (
+                        pending_proposal.get("proposal_id")
+                        if isinstance(pending_proposal, dict)
+                        else None
+                    )
+                    graph_output = self._graph.invoke(
+                        Command(
+                            resume={
+                                "decision": decision,
+                                "proposal_id": proposal_id,
+                            }
+                        ),
+                        config=graph_config,
+                    )
+            else:
+                graph_input: dict[str, object] = {
+                    "history": history,
+                    "user_message": user_message,
+                    "include_introduction": include_introduction,
+                }
+                if getattr(self._graph, "_receptionist_tools_enabled", False):
+                    graph_input.update(
+                        {
+                            "working_messages": [],
+                            "pending_tool_calls": [],
+                            "tool_rounds": 0,
+                            "tool_events": [],
+                        }
+                    )
+                graph_output = self._graph.invoke(
+                    graph_input,
+                    config=graph_config,
+                )
             response = str(graph_output.get("response", "")).strip()
             if not response:
                 raise AgentExecutionError("The agent graph returned no response.")
@@ -213,6 +259,27 @@ class ConversationAgentService:
                             if audit_status == "failed"
                             else None
                         ),
+                    )
+                )
+        booking_events = graph_output.get("booking_events", [])
+        if isinstance(booking_events, list):
+            for booking_event in booking_events:
+                if not isinstance(booking_event, dict):
+                    continue
+                event_type = str(
+                    booking_event.get("event_type", "booking_event")
+                )[:64]
+                event_status = (
+                    "failed"
+                    if booking_event.get("status") == "failed"
+                    else "succeeded"
+                )
+                session.add(
+                    AIEvent(
+                        conversation_id=conversation.id,
+                        event_type=event_type,
+                        node_name="booking_confirmation",
+                        status=event_status,
                     )
                 )
         conversation.status = "completed"

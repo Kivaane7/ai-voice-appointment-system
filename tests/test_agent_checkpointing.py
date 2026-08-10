@@ -1,5 +1,6 @@
 """Live PostgreSQL tests for durable LangGraph checkpoint resources."""
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from langchain_core.messages import HumanMessage
+from langgraph.types import Command
 from psycopg import connect
 import pytest
 from sqlalchemy import create_engine, delete, select
@@ -16,6 +18,13 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.agent import checkpoint
+from app.agent.booking import (
+    BookingFlowState,
+    BookingProposal,
+    CustomerDraft,
+    DisplayedSlotOption,
+    SelectedSlot,
+)
 from app.agent.graph import INTRODUCTION, build_conversation_graph
 from app.agent.runtime import create_agent_runtime
 from app.core.config import Settings
@@ -27,6 +36,7 @@ from app.services.agent import (
     ConversationAgentService,
     ConversationNotFoundError,
 )
+from app.services.booking import BookingResult
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CHECKPOINT_TABLES = {
@@ -73,6 +83,51 @@ class ContextModel:
         else:
             text = "I noted your appointment request."
         return SimpleNamespace(text=text)
+
+
+class RestartRecordingBookingExecutor:
+    """Record a resumed write-boundary call after saver reconstruction."""
+
+    def __init__(self) -> None:
+        self.proposals: list[BookingProposal] = []
+
+    def execute(self, proposal: BookingProposal) -> BookingResult:
+        self.proposals.append(proposal)
+        return BookingResult(
+            status="SUCCESS",
+            message="Your appointment is confirmed.",
+            appointment_id=501,
+            appointment_reference="APT-RESTART-501",
+        )
+
+
+def restart_booking_proposal(thread_id: str) -> BookingProposal:
+    """Build one complete proposal without any process-local resources."""
+
+    created_at = datetime(2032, 2, 3, 8, 0, tzinfo=timezone.utc)
+    displayed = DisplayedSlotOption(
+        ordinal=1,
+        organisation_id=1,
+        service_id=11,
+        service_name="Initial Consultation",
+        staff_id=21,
+        staff_name="Asha",
+        location_id=31,
+        location_name="Main Office",
+        start_time=datetime(2032, 2, 4, 9, 0, tzinfo=timezone.utc),
+        end_time=datetime(2032, 2, 4, 9, 30, tzinfo=timezone.utc),
+        duration_minutes=30,
+        generated_at=created_at,
+    )
+    return BookingProposal(
+        proposal_id=f"proposal-{thread_id}",
+        thread_id=thread_id,
+        organisation_id=1,
+        selected_slot=SelectedSlot.from_displayed_option(displayed),
+        customer_draft=CustomerDraft(name="Restart Test", phone="+94770000001"),
+        created_at=created_at,
+        expires_at=created_at + timedelta(minutes=20),
+    )
 
 
 def require_checkpoint_test_settings() -> tuple[Settings, str]:
@@ -147,6 +202,82 @@ def prepare_application_schema(application_url: str) -> None:
     alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
     alembic_config.attributes["database_url"] = application_url
     command.upgrade(alembic_config, "head")
+
+
+@pytest.mark.integration
+def test_booking_interrupt_resumes_once_after_postgres_resource_restart() -> None:
+    """A fresh graph process can resume one durable customer confirmation."""
+
+    settings, _ = require_checkpoint_test_settings()
+    checkpoint.setup_test_checkpoint_database(settings)
+    thread_id = f"booking-restart-{uuid4()}"
+    config = checkpoint_config(thread_id)
+    proposal = restart_booking_proposal(thread_id)
+    flow = BookingFlowState(
+        service_id=proposal.selected_slot.service_id,
+        service_name=proposal.selected_slot.service_name,
+        staff_id=proposal.selected_slot.staff_id,
+        staff_name=proposal.selected_slot.staff_name,
+        date_preference=proposal.selected_slot.start_time.date(),
+        time_preference="morning",
+        selected_slot=proposal.selected_slot,
+        proposal=proposal,
+        confirmation_state="pending_confirmation",
+    )
+    first_executor = RestartRecordingBookingExecutor()
+    first_resource = checkpoint.create_checkpoint_resource(settings)
+    try:
+        first_graph = build_conversation_graph(
+            ContextModel(),
+            first_resource.checkpointer,
+            booking_executor=first_executor,
+        )
+        first_output = first_graph.invoke(
+            {
+                "history": [],
+                "user_message": "Prepare the appointment.",
+                "include_introduction": False,
+                "booking_flow": flow.model_dump(mode="json"),
+                "pending_booking_proposal": proposal.model_dump(mode="json"),
+            },
+            config=config,
+        )
+        assert "Please confirm these booking details" in first_output["response"]
+        assert first_executor.proposals == []
+        assert checkpoint_row_count(settings, thread_id) > 0
+    finally:
+        first_resource.close()
+
+    second_executor = RestartRecordingBookingExecutor()
+    second_resource = checkpoint.create_checkpoint_resource(settings)
+    try:
+        second_graph = build_conversation_graph(
+            ContextModel(),
+            second_resource.checkpointer,
+            booking_executor=second_executor,
+        )
+        snapshot = second_graph.get_state(config)
+        assert snapshot.next == ("await_booking_confirmation",)
+
+        output = second_graph.invoke(
+            Command(
+                resume={
+                    "decision": "CONFIRM",
+                    "proposal_id": proposal.proposal_id,
+                }
+            ),
+            config=config,
+        )
+
+        assert output["response"] == (
+            "Your appointment has been confirmed. "
+            "Reference: APT-RESTART-501."
+        )
+        assert second_executor.proposals == [proposal]
+        assert second_graph.get_state(config).next == ()
+    finally:
+        second_resource.close()
+        clean_checkpoint_threads(settings, [thread_id])
 
 
 @pytest.mark.integration
