@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Free browser voice demonstration for AI Appointment Receptionist system.">
+  <title>AI Appointment Receptionist - Voice Demo</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-container">
+    <header class="app-header">
+      <div class="header-main">
+        <h1>AI Appointment Receptionist</h1>
+        <span class="badge">Browser Voice Demo</span>
+      </div>
+      <div class="header-controls">
+        <div id="status-indicator" class="status-pill status-ready" role="status" aria-live="polite">
+          <span class="status-dot"></span>
+          <span id="status-text">Ready</span>
+        </div>
+        <button id="btn-mute" class="btn btn-secondary" aria-label="Toggle voice synthesis audio output" title="Toggle audio playback">
+          <span class="icon" aria-hidden="true">🔊</span>
+          <span id="mute-label">Audio On</span>
+        </button>
+        <button id="btn-new-chat" class="btn btn-outline" aria-label="Start a new conversation session">
+          <span class="icon" aria-hidden="true">🔄</span>
+          <span>New Conversation</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="privacy-notice" aria-labelledby="privacy-heading">
+      <h2 id="privacy-heading" class="sr-only">Demonstration Notice & Boundaries</h2>
+      <div class="notice-card">
+        <div class="notice-icon" aria-hidden="true">ℹ️</div>
+        <div class="notice-content">
+          <p><strong>Demonstration Notice:</strong> Microphone access begins <em>only</em> after clicking <strong>Start Speaking</strong>. Speech recognition availability and processing vary by browser engine and may process audio using the browser vendor's speech service. Text input is always active without microphone permissions. This is a local Web API demonstration and not a real telephone call or paid speech API integration.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Error/Notice Banners -->
+    <div id="banner-unsupported" class="alert-banner alert-warning" hidden role="alert">
+      <span class="alert-icon" aria-hidden="true">⚠️</span>
+      <span id="unsupported-text">Voice recognition is not supported in this browser. You can continue using text input.</span>
+    </div>
+
+    <div id="banner-permission" class="alert-banner alert-danger" hidden role="alert">
+      <span class="alert-icon" aria-hidden="true">🚫</span>
+      <span id="permission-text">Microphone access was denied or blocked. Please allow microphone permissions in your browser settings or use text input.</span>
+    </div>
+
+    <!-- Main Chat Transcript Area -->
+    <main class="chat-section">
+      <div id="chat-transcript" class="chat-transcript" role="log" aria-live="polite" aria-label="Conversation Transcript">
+        <div class="message-bubble assistant-bubble">
+          <div class="message-sender">Receptionist</div>
+          <div class="message-text">Hello! Welcome to our appointment service. How can I help you discover our services, check staff availability, or assist with your appointment needs today?</div>
+        </div>
+      </div>
+
+      <div id="loading-indicator" class="loading-bar" hidden aria-hidden="true">
+        <div class="typing-indicator">
+          <span></span><span></span><span></span>
+        </div>
+        <span class="loading-text">Receptionist is thinking...</span>
+      </div>
+    </main>
+
+    <!-- Control Toolbar & Text Input -->
+    <footer class="app-footer">
+      <div class="voice-toolbar">
+        <button id="btn-start-speaking" class="btn btn-voice btn-start" aria-label="Start voice recognition input">
+          <span class="mic-icon" aria-hidden="true">🎙️</span>
+          <span>Start Speaking</span>
+        </button>
+        <button id="btn-stop-listening" class="btn btn-voice btn-stop" disabled aria-label="Stop active voice recognition listening">
+          <span class="stop-icon" aria-hidden="true">⏹️</span>
+          <span>Stop Listening</span>
+        </button>
+        <div id="voice-interim" class="interim-preview" aria-live="polite"></div>
+      </div>
+
+      <form id="chat-form" class="input-form" action="#" onsubmit="return false;">
+        <label for="message-input" class="sr-only">Your message</label>
+        <input 
+          type="text" 
+          id="message-input" 
+          class="message-input" 
+          placeholder="Type a message or use Start Speaking..." 
+          autocomplete="off"
+          required
+          aria-required="true"
+        />
+        <button type="submit" id="btn-send" class="btn btn-primary" aria-label="Send message to receptionist">
+          <span>Send</span>
+          <span class="send-icon" aria-hidden="true">➔</span>
+        </button>
+      </form>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

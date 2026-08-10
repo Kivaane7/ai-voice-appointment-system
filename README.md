@@ -74,6 +74,11 @@ tenant-scoped service/staff/availability lookups, a bounded LangGraph tool loop,
 fictional idempotent demo data, and customer-safe verification endpoints. See
 [`docs/receptionist_readonly_demo.md`](docs/receptionist_readonly_demo.md).
 
+The free browser voice demonstration adds a plain HTML, CSS, and JavaScript interface
+mounted at `/demo/`. It uses native browser Web Speech API for speech recognition and
+synthesis, reuses the existing stateful `POST /agent/message` endpoint, and provides
+full text-input fallback. See [`docs/browser_voice_demo.md`](docs/browser_voice_demo.md).
+
 ## Requirements
 
 - Python 3.12
@@ -156,6 +161,17 @@ development database for saver setup. Phase 6D uses deterministic models for
 restart assertions and creates separate FastAPI application objects and
 checkpoint resources for the before- and after-restart lifecycles.
 
+## Run the browser voice demonstration
+
+Start the API in PowerShell:
+
+```powershell
+uvicorn app.main:app --reload
+```
+
+Open `http://127.0.0.1:8000/demo/` in a modern browser (Google Chrome, Microsoft Edge, or Apple Safari).
+Click **Start Speaking** to begin voice recognition or type directly into the text input.
+
 ## Scope boundary
 
 The following work belongs in later checkpoints and is deliberately excluded here:
@@ -164,5 +180,4 @@ The following work belongs in later checkpoints and is deliberately excluded her
 - Human-in-the-loop approval
 - Manual or scheduled triggers
 - RAG, vector databases, and pgvector
-- Browser text and browser voice interfaces
 - Paid telephony and real incoming/outgoing calls
