@@ -3,6 +3,7 @@
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 from alembic import command
 from alembic.config import Config
@@ -21,6 +22,10 @@ from app.db.models import AIConversation
 from app.db.models.appointment import (
     Appointment,
     AppointmentStatusHistory,
+    BlockedPeriod,
+    Service,
+    Staff,
+    StaffService,
 )
 from app.db.models.tenancy import Organisation
 from app.services.agent import ConversationAgentService
@@ -630,6 +635,174 @@ def test_one_line_compound_booking_extracts_service_date_and_time() -> None:
             if organisation_id is not None:
                 session.execute(
                     delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_follow_up_time_preference_requeries_and_offers_only_real_alternatives() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            morning = service.respond(
+                "I want to book an Initial Consultation tomorrow morning.",
+                session=session,
+            )
+            evening = service.respond(
+                "ok evening",
+                session=session,
+                thread_id=morning.thread_id,
+            )
+
+        assert "available appointment times" in morning.response
+        assert "no evening slots" in evening.response.casefold()
+        assert "morning" in evening.response.casefold()
+        assert "afternoon" in evening.response.casefold()
+        snapshot = graph.get_state(
+            {"configurable": {"thread_id": morning.thread_id}}
+        )
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.service_name == "Initial Consultation"
+        assert flow.date_preference == date(2026, 8, 11)
+        assert flow.time_preference == "evening"
+        assert flow.displayed_options == []
+        assert flow.selected_slot is None
+        assert flow.proposal is None
+
+        with factory() as session:
+            any_time = service.respond(
+                "any available time",
+                session=session,
+                thread_id=morning.thread_id,
+            )
+        assert "available appointment times" in any_time.response
+        any_snapshot = graph.get_state(
+            {"configurable": {"thread_id": morning.thread_id}}
+        )
+        any_flow = BookingFlowState.model_validate(
+            any_snapshot.values["booking_flow"]
+        )
+        assert any_flow.time_preference == "any"
+        assert any_flow.displayed_options
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(
+                        Organisation.id == organisation_id
+                    )
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_full_morning_names_real_afternoon_fallback_without_inventing_evening() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory.begin() as session:
+            organisation = session.scalar(
+                select(Organisation).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            assert organisation is not None
+            initial_consultation = session.scalar(
+                select(Service).where(
+                    Service.organisation_id == organisation.id,
+                    Service.name == "Initial Consultation",
+                )
+            )
+            assert initial_consultation is not None
+            qualified_staff = session.scalars(
+                select(Staff)
+                .join(StaffService, StaffService.staff_id == Staff.id)
+                .where(
+                    Staff.organisation_id == organisation.id,
+                    StaffService.service_id == initial_consultation.id,
+                )
+            ).all()
+            for staff in qualified_staff:
+                session.add(
+                    BlockedPeriod(
+                        organisation_id=organisation.id,
+                        staff_id=staff.id,
+                        start_datetime=datetime(
+                            2026,
+                            8,
+                            11,
+                            9,
+                            0,
+                            tzinfo=ZoneInfo("Asia/Colombo"),
+                        ),
+                        end_datetime=datetime(
+                            2026,
+                            8,
+                            11,
+                            12,
+                            0,
+                            tzinfo=ZoneInfo("Asia/Colombo"),
+                        ),
+                        reason="Test morning exhaustion",
+                    )
+                )
+
+        with factory() as session:
+            turn = service.respond(
+                "I want to book an Initial Consultation tomorrow morning.",
+                session=session,
+            )
+
+        response = turn.response.casefold()
+        assert "no morning slots" in response
+        assert "initial consultation" in response
+        assert "2026-08-11" in response
+        assert "afternoon availability" in response
+        assert "evening" not in response
+        snapshot = graph.get_state(
+            {"configurable": {"thread_id": turn.thread_id}}
+        )
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.time_preference == "morning"
+        assert flow.displayed_options == []
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(
+                        Organisation.id == organisation_id
+                    )
                 )
         engine.dispose()
 

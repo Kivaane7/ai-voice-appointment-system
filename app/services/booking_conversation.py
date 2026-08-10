@@ -289,7 +289,7 @@ class BookingConversationService:
                 booking_flow=state,
             )
 
-        slots = AvailabilityService(
+        all_slots = AvailabilityService(
             session,
             state.organisation_id,
             now_factory=self._now_factory,
@@ -297,8 +297,12 @@ class BookingConversationService:
             service_id=state.service_id,
             requested_date=state.date_preference,
             staff_id=state.staff_id,
-            limit=self._result_limit * 3,
+            # Filter by the requested part of day only after collecting the
+            # complete bounded day. Otherwise earlier slots can consume the
+            # service limit and hide valid afternoon/evening alternatives.
+            limit=50,
         )
+        slots = all_slots
         if state.time_preference != "any":
             windows = {
                 "morning": (0, 12),
@@ -309,7 +313,9 @@ class BookingConversationService:
             slots = [
                 slot
                 for slot in slots
-                if start_hour <= slot.starts_at.hour < end_hour
+                if start_hour
+                <= slot.starts_at.astimezone(self._timezone).hour
+                < end_hour
             ]
         generated_at = self._now_factory()
         displayed = [
@@ -336,12 +342,47 @@ class BookingConversationService:
             deep=True,
         )
         if not displayed:
+            available_periods: list[str] = []
+            period_windows = (
+                ("morning", 0, 12),
+                ("afternoon", 12, 17),
+                ("evening", 17, 24),
+            )
+            for period, start_hour, end_hour in period_windows:
+                if period == state.time_preference:
+                    continue
+                if any(
+                    start_hour
+                    <= slot.starts_at.astimezone(self._timezone).hour
+                    < end_hour
+                    for slot in all_slots
+                ):
+                    available_periods.append(period)
+
+            if state.time_preference == "any":
+                unavailable = "appointment slots"
+            else:
+                unavailable = f"{state.time_preference} slots"
+            response = (
+                f"There are no {unavailable} available for "
+                f"{state.service_name} on {state.date_preference.isoformat()}."
+            )
+            if available_periods:
+                if len(available_periods) == 1:
+                    alternatives = available_periods[0]
+                else:
+                    alternatives = (
+                        ", ".join(available_periods[:-1])
+                        + f" or {available_periods[-1]}"
+                    )
+                response += (
+                    f" I can check {alternatives} availability, any available "
+                    "time, another date, or another service."
+                )
+            else:
+                response += " I can check another date or another service."
             return BookingConversationResult(
-                response=(
-                    "I could not find an available slot for that preference. "
-                    "Please choose another date or say morning, afternoon, "
-                    "evening, or any available time."
-                ),
+                response=response,
                 booking_flow=updated,
             )
 
