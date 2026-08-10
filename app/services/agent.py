@@ -13,9 +13,11 @@ from app.agent.confirmation import (
     parse_confirmation_decision,
     decide_confirmation_with_context,
 )
+from app.agent.cancellation_confirmation import decide_cancellation_with_context
 from app.agent.graph import HistoryMessage
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
+from app.services.cancellation_conversation import CancellationConversationService
 
 logger = logging.getLogger(__name__)
 
@@ -63,11 +65,13 @@ class ConversationAgentService:
         provider: str,
         model_name: str,
         booking_conversation: BookingConversationService | None = None,
+        cancellation_conversation: CancellationConversationService | None = None,
     ) -> None:
         self._graph = graph
         self._provider = provider
         self._model_name = model_name
         self._booking_conversation = booking_conversation
+        self._cancellation_conversation = cancellation_conversation
 
     @staticmethod
     def _resolve_conversation(
@@ -164,13 +168,47 @@ class ConversationAgentService:
             has_pending_interrupt = any(
                 getattr(task, "interrupts", ()) for task in snapshot_tasks
             )
-            pending_proposal = snapshot_values.get(
-                "pending_booking_proposal"
+            pending_proposal = snapshot_values.get("pending_booking_proposal")
+            pending_cancellation = snapshot_values.get(
+                "pending_cancellation_proposal"
             )
-            if has_pending_interrupt:
+            if has_pending_interrupt and pending_cancellation is not None:
+                event.event_type = "cancellation_confirmation_resume"
+                event.node_name = "await_cancellation_confirmation"
+            elif has_pending_interrupt:
                 event.event_type = "booking_confirmation_resume"
                 event.node_name = "await_booking_confirmation"
-            if has_pending_interrupt:
+            if has_pending_interrupt and pending_cancellation is not None:
+                cancellation_flow = snapshot_values.get("cancellation_flow")
+                decision = decide_cancellation_with_context(
+                    user_message,
+                    cancellation_flow,
+                    pending_cancellation,
+                )
+                if decision == "AMBIGUOUS":
+                    graph_output = {
+                        "response": (
+                            "Please say 'yes' or 'confirm cancellation' to cancel "
+                            "this appointment, or say 'no' to keep it."
+                        ),
+                        "cancellation_events": [],
+                    }
+                else:
+                    proposal_id = (
+                        pending_cancellation.get("proposal_id")
+                        if isinstance(pending_cancellation, dict)
+                        else None
+                    )
+                    graph_output = self._graph.invoke(
+                        Command(
+                            resume={
+                                "decision": decision,
+                                "proposal_id": proposal_id,
+                            }
+                        ),
+                        config=graph_config,
+                    )
+            elif has_pending_interrupt:
                 # When the graph is awaiting booking confirmation, we only
                 # accept short natural affirmatives ("yes", "yeah") if the
                 # booking flow explicitly references the same pending
@@ -211,6 +249,16 @@ class ConversationAgentService:
                     "user_message": user_message,
                     "include_introduction": include_introduction,
                 }
+                cancellation_turn = (
+                    self._cancellation_conversation.process(
+                        session=session,
+                        thread_id=str(conversation.thread_id),
+                        user_message=user_message,
+                        current_state=snapshot_values.get("cancellation_flow"),
+                    )
+                    if self._cancellation_conversation is not None
+                    else None
+                )
                 booking_turn = (
                     self._booking_conversation.process(
                         session=session,
@@ -219,9 +267,28 @@ class ConversationAgentService:
                         current_state=snapshot_values.get("booking_flow"),
                     )
                     if self._booking_conversation is not None
+                    and cancellation_turn is None
                     else None
                 )
-                if booking_turn is not None:
+                if cancellation_turn is not None:
+                    graph_input.update(
+                        {
+                            "cancellation_flow": (
+                                cancellation_turn.cancellation_flow.model_dump(
+                                    mode="json"
+                                )
+                            ),
+                            "application_response": cancellation_turn.response,
+                            "pending_cancellation_proposal": (
+                                cancellation_turn.pending_proposal.model_dump(
+                                    mode="json"
+                                )
+                                if cancellation_turn.pending_proposal is not None
+                                else None
+                            ),
+                        }
+                    )
+                elif booking_turn is not None:
                     graph_input.update(
                         {
                             "booking_flow": booking_turn.booking_flow.model_dump(
@@ -318,6 +385,27 @@ class ConversationAgentService:
                         conversation_id=conversation.id,
                         event_type=event_type,
                         node_name="booking_confirmation",
+                        status=event_status,
+                    )
+                )
+        cancellation_events = graph_output.get("cancellation_events", [])
+        if isinstance(cancellation_events, list):
+            for cancellation_event in cancellation_events:
+                if not isinstance(cancellation_event, dict):
+                    continue
+                event_type = str(
+                    cancellation_event.get("event_type", "cancellation_event")
+                )[:64]
+                event_status = (
+                    "failed"
+                    if cancellation_event.get("status") == "failed"
+                    else "succeeded"
+                )
+                session.add(
+                    AIEvent(
+                        conversation_id=conversation.id,
+                        event_type=event_type,
+                        node_name="cancellation_confirmation",
                         status=event_status,
                     )
                 )

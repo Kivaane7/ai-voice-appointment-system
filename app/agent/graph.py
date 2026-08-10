@@ -18,12 +18,18 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from app.agent.booking import BookingFlowState, BookingProposal
+from app.agent.cancellation import CancellationFlowState, CancellationProposal
+from app.agent.cancellation_confirmation import (
+    cancellation_confirmation_payload,
+    cancellation_confirmation_summary,
+)
 from app.agent.confirmation import (
     booking_confirmation_payload,
     booking_confirmation_summary,
 )
 from app.agent.prompts import build_receptionist_system_prompt
 from app.services.booking import BookingResult
+from app.services.cancellation import CancellationResult
 
 INTRODUCTION = "Hello, I'm the AI appointment assistant."
 
@@ -59,6 +65,10 @@ class AgentState(TypedDict):
     pending_booking_proposal: NotRequired[dict[str, object] | None]
     booking_decision: NotRequired[str | None]
     booking_events: NotRequired[list[dict[str, str]]]
+    cancellation_flow: NotRequired[dict[str, object]]
+    pending_cancellation_proposal: NotRequired[dict[str, object] | None]
+    cancellation_decision: NotRequired[str | None]
+    cancellation_events: NotRequired[list[dict[str, str]]]
     application_response: NotRequired[str | None]
 
 
@@ -81,6 +91,13 @@ class BookingExecutor(Protocol):
 
     def execute(self, proposal: BookingProposal) -> BookingResult:
         """Execute one previously confirmed booking proposal."""
+
+
+class CancellationExecutor(Protocol):
+    """Application-owned cancellation boundary kept outside model tools."""
+
+    def execute(self, proposal: CancellationProposal) -> CancellationResult:
+        """Execute one explicitly confirmed cancellation proposal."""
 
 
 class AgentResponseError(RuntimeError):
@@ -125,6 +142,7 @@ def build_conversation_graph(
     business_timezone: str = "Asia/Colombo",
     max_tool_rounds: int = 3,
     booking_executor: BookingExecutor | None = None,
+    cancellation_executor: CancellationExecutor | None = None,
 ):
     """Compile a history-aware model call and bounded read-only tool loop."""
 
@@ -254,6 +272,8 @@ def build_conversation_graph(
         return "execute_readonly_tools" if state.get("pending_tool_calls") else END
 
     def route_start(state: AgentState) -> str:
+        if state.get("pending_cancellation_proposal") is not None:
+            return "prepare_cancellation_confirmation"
         if state.get("pending_booking_proposal") is not None:
             return "prepare_booking_confirmation"
         if state.get("application_response") is not None:
@@ -265,6 +285,104 @@ def build_conversation_graph(
             "response": str(state.get("application_response", "")),
             "application_response": None,
             "booking_events": [],
+            "cancellation_events": [],
+        }
+
+    def prepare_cancellation_confirmation(state: AgentState) -> dict[str, object]:
+        proposal = CancellationProposal.model_validate(
+            state["pending_cancellation_proposal"]
+        )
+        return {
+            "response": cancellation_confirmation_summary(proposal),
+            "application_response": None,
+            "cancellation_decision": None,
+            "cancellation_events": [
+                {
+                    "event_type": "cancellation_confirmation_requested",
+                    "status": "succeeded",
+                }
+            ],
+        }
+
+    def await_cancellation_confirmation(state: AgentState) -> dict[str, object]:
+        proposal = CancellationProposal.model_validate(
+            state["pending_cancellation_proposal"]
+        )
+        resumed = interrupt(cancellation_confirmation_payload(proposal))
+        decision = resumed.get("decision") if isinstance(resumed, dict) else None
+        proposal_id = resumed.get("proposal_id") if isinstance(resumed, dict) else None
+        if proposal_id != proposal.proposal_id:
+            decision = "AMBIGUOUS"
+        if decision not in {"CONFIRM", "REJECT"}:
+            decision = "AMBIGUOUS"
+        return {"cancellation_decision": decision}
+
+    def route_after_cancellation_confirmation(state: AgentState) -> str:
+        if state.get("cancellation_decision") == "CONFIRM":
+            return "execute_confirmed_cancellation"
+        return "reject_cancellation"
+
+    def execute_confirmed_cancellation(state: AgentState) -> dict[str, object]:
+        proposal = CancellationProposal.model_validate(
+            state["pending_cancellation_proposal"]
+        )
+        if cancellation_executor is None:
+            result = CancellationResult(
+                status="FAILED",
+                message="The appointment could not be cancelled.",
+            )
+        else:
+            result = cancellation_executor.execute(proposal)
+        succeeded = result.status in {"SUCCESS", "ALREADY_EXECUTED"}
+        if succeeded:
+            response = (
+                "Your appointment has been cancelled. "
+                f"Reference: {result.appointment_reference}."
+            )
+            cancellation_flow = CancellationFlowState.new_conversation().model_dump(
+                mode="json"
+            )
+        else:
+            response = result.message
+            cancellation_flow = state.get("cancellation_flow", {})
+        return {
+            "response": response,
+            "cancellation_flow": cancellation_flow,
+            "pending_cancellation_proposal": None,
+            "cancellation_events": [
+                {
+                    "event_type": "cancellation_confirmation_approved",
+                    "status": "succeeded",
+                },
+                {
+                    "event_type": (
+                        "cancellation_execution_succeeded"
+                        if succeeded
+                        else "cancellation_execution_failed"
+                    ),
+                    "status": "succeeded" if succeeded else "failed",
+                },
+            ],
+        }
+
+    def reject_cancellation(state: AgentState) -> dict[str, object]:
+        current = CancellationFlowState.model_validate(
+            state.get("cancellation_flow", {})
+        )
+        updated = current.model_copy(
+            update={"proposal": None, "confirmation_state": "rejected"},
+            deep=True,
+        )
+        return {
+            "response": "I have not cancelled the appointment.",
+            "cancellation_flow": updated.model_dump(mode="json"),
+            "pending_cancellation_proposal": None,
+            "cancellation_events": [
+                {
+                    "event_type": "cancellation_confirmation_rejected",
+                    "status": "succeeded",
+                }
+            ],
         }
 
     def prepare_booking_confirmation(state: AgentState) -> dict[str, object]:
@@ -405,6 +523,19 @@ def build_conversation_graph(
     builder.add_node("execute_readonly_tools", execute_readonly_tools)
     builder.add_node("return_application_response", return_application_response)
     builder.add_node(
+        "prepare_cancellation_confirmation",
+        prepare_cancellation_confirmation,
+    )
+    builder.add_node(
+        "await_cancellation_confirmation",
+        await_cancellation_confirmation,
+    )
+    builder.add_node(
+        "execute_confirmed_cancellation",
+        execute_confirmed_cancellation,
+    )
+    builder.add_node("reject_cancellation", reject_cancellation)
+    builder.add_node(
         "prepare_booking_confirmation",
         prepare_booking_confirmation,
     )
@@ -416,6 +547,7 @@ def build_conversation_graph(
         START,
         route_start,
         {
+            "prepare_cancellation_confirmation": "prepare_cancellation_confirmation",
             "prepare_booking_confirmation": "prepare_booking_confirmation",
             "return_application_response": "return_application_response",
             "respond_with_history": "respond_with_history",
@@ -431,6 +563,20 @@ def build_conversation_graph(
     )
     builder.add_edge("execute_readonly_tools", "respond_with_history")
     builder.add_edge("return_application_response", END)
+    builder.add_edge(
+        "prepare_cancellation_confirmation",
+        "await_cancellation_confirmation",
+    )
+    builder.add_conditional_edges(
+        "await_cancellation_confirmation",
+        route_after_cancellation_confirmation,
+        {
+            "execute_confirmed_cancellation": "execute_confirmed_cancellation",
+            "reject_cancellation": "reject_cancellation",
+        },
+    )
+    builder.add_edge("execute_confirmed_cancellation", END)
+    builder.add_edge("reject_cancellation", END)
     builder.add_edge(
         "prepare_booking_confirmation",
         "await_booking_confirmation",
