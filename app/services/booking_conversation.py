@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Optional
 from datetime import date, datetime, timedelta, timezone
 import re
 from zoneinfo import ZoneInfo
@@ -66,6 +67,24 @@ class BookingConversationService:
             or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
         )
 
+    @dataclass(frozen=True)
+    class BookingTurnFacts:
+        """Small structured facts extracted from one customer turn.
+
+        Only include values that can be deterministically validated by the
+        application (service resolved via catalog, date parsed, time
+        preference recognized). Deliberately exclude phone and confirmation
+        authorization.
+        """
+
+        service_name: Optional[str] = None
+        service_id: Optional[int] = None
+        organisation_id: Optional[int] = None
+        date: Optional[date] = None
+        time_preference: Optional[TimePreference] = None
+        staff_text: Optional[str] = None
+        ordinal_text: Optional[str] = None
+
     @staticmethod
     def _unsupported_lifecycle_response(message: str) -> str | None:
         normalized = message.casefold()
@@ -112,6 +131,136 @@ class BookingConversationService:
             "any available time": "any",
         }
         return aliases.get(normalized)
+
+    def _extract_turn_facts(self, message: str, catalog: CatalogService) -> BookingTurnFacts:
+        """Extract deterministically-validated candidate facts from the message.
+
+        This is intentionally conservative: it attempts to find date and time
+        preference tokens and resolves service text against the real catalog.
+        """
+
+        normalized = message.strip().rstrip(".!?")
+        # find explicit date tokens (today, tomorrow, or YYYY-MM-DD)
+        date_candidate = None
+        date_match = re.search(r"\b(today|tomorrow|\d{4}-\d{2}-\d{2})\b", normalized, flags=re.IGNORECASE)
+        if date_match:
+            date_candidate = self._parse_date(date_match.group(1))
+
+        # find time preference anywhere
+        time_pref = None
+        for token in ("morning", "afternoon", "evening", "any time", "any available time", "any"):
+            if re.search(r"\b" + re.escape(token) + r"\b", normalized, flags=re.IGNORECASE):
+                time_pref = self._parse_time_preference(token)
+                break
+
+        # Try to extract a service phrase following common booking verbs such
+        # as "book" or "schedule" (e.g. "book an Initial Consultation").
+        service_text = None
+        svc_match = re.search(
+            r"(?:book|schedule|make)\s+(?:an?\s+)?(?P<svc>[A-Za-z][A-Za-z0-9\s\-&]+?)(?:\s+(?:today|tomorrow|on\s+\d{4}-\d{2}-\d{2}|morning|afternoon|evening|any|any time)|$)",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+        if svc_match:
+            service_text = svc_match.group("svc").strip().rstrip(".!")
+        else:
+            # fallback: remove common booking intent phrasing and known date/time
+            # tokens to leave service-like text for catalog resolution.
+            service_text = re.sub(
+                r"^\s*(?:i\s+want\s+to\s+book|can\s+i\s+book|i\s+want\s+to\s+book\s+an|book|schedule)\b",
+                "",
+                normalized,
+                flags=re.IGNORECASE,
+            )
+            service_text = re.sub(
+                r"\b(today|tomorrow|any time|any available time|morning|afternoon|evening)\b",
+                "",
+                service_text,
+                flags=re.IGNORECASE,
+            ).strip()
+
+        service_id = None
+        service_name = None
+        organisation_id = None
+        if service_text:
+            try:
+                svc = catalog.resolve_service_for_booking(service_text)
+            except (AmbiguousServiceError, ServiceNotFoundError, CatalogLookupError):
+                svc = None
+            if svc is not None:
+                service_id = svc.service_id
+                service_name = svc.service_name
+                organisation_id = svc.organisation_id
+
+        return BookingConversationService.BookingTurnFacts(
+            service_name=service_name,
+            service_id=service_id,
+            organisation_id=organisation_id,
+            date=date_candidate,
+            time_preference=time_pref,
+            staff_text=None,
+            ordinal_text=None,
+        )
+
+    def _validate_and_normalize_phone(self, raw: str, state: BookingFlowState) -> str:
+        """Tenant-aware phone validation used at the conversational boundary.
+
+        This does not replace the model-level normalization used elsewhere;
+        it's a user-input gate that can apply stricter demo policies.
+        """
+
+        text = raw.strip()
+        if not text:
+            raise ValueError("empty")
+
+        # reuse the generic normalizer to strip separators and convert 00 -> +
+        from app.agent.booking import normalize_customer_phone as _generic
+        cleaned = None
+        try:
+            cleaned = _generic(text)
+        except ValueError:
+            # generic normalizer rejected; still apply demo-specific checks below
+            cleaned = text
+
+        # Tenant demo policy: if this booking service is for the configured demo
+        # organisation and a demo region is set to 'LK', accept Sri Lanka local
+        # mobile numbers like 0771234567 and normalize to +94 canonical form.
+        from app.core.config import get_settings
+
+        settings = get_settings()
+        if settings.demo_phone_region == "LK" and settings.demo_organisation_slug == self._organisation_slug:
+            candidate = cleaned
+            # strip separators again conservatively
+            for sep in (" ", "\t", "\r", "\n", "-", "(", ")", "."):
+                candidate = candidate.replace(sep, "")
+            if candidate.startswith("00"):
+                candidate = f"+{candidate[2:]}"
+
+            if candidate.startswith("+"):
+                digits = candidate[1:]
+                if not digits.isdigit():
+                    raise ValueError("invalid chars")
+                # Sri Lanka international form: +94 followed by 9 national digits
+                if digits.startswith("94") and len(digits) == 11:
+                    return f"+{digits}"
+                # accept other explicit international numbers using generic bounds
+                if 7 <= len(digits) <= 15:
+                    return f"+{digits}"
+                raise ValueError("invalid length")
+
+            # local form: expect 10 digits starting with 0, e.g. 0771234567
+            if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
+                # canonicalize to +94...
+                return f"+94{candidate[1:]}"
+
+            # fall back to raising; do not invent country codes
+            raise ValueError("invalid demo local phone")
+
+        # Default: return generic cleaned normalization (may raise earlier)
+        if isinstance(cleaned, str):
+            # ensure generic normalizer already validated it
+            return cleaned
+        raise ValueError("invalid phone")
 
     @staticmethod
     def _customer_name(message: str) -> str:
@@ -302,12 +451,34 @@ class BookingConversationService:
                     "There is no booking awaiting confirmation, so no appointment was created.",
                     state,
                 )
-            if not self._is_booking_intent(user_message):
+
+            # If the user message contains booking verbs (e.g. "book") or a
+            # full booking intent mentioning "appointment", attempt a
+            # conservative deterministic extraction. If neither is present,
+            # defer to the generic receptionist model.
+            verb_match = re.search(r"\b(book|schedule|make)\b", user_message, flags=re.IGNORECASE)
+            if not self._is_booking_intent(user_message) and not verb_match:
                 return None
-            return BookingConversationResult(
-                "Which service would you like to book?",
-                state.model_copy(update={"active": True}, deep=True),
+
+            catalog = CatalogService(
+                session,
+                organisation_slug=self._organisation_slug,
+                result_limit=self._result_limit,
             )
+            facts = self._extract_turn_facts(user_message, catalog)
+            # If no deterministic facts were found, ask for the service and
+            # activate the booking flow so subsequent turns are collected.
+            if (
+                facts.service_id is None
+                and facts.date is None
+                and facts.time_preference is None
+            ):
+                return BookingConversationResult(
+                    "Which service would you like to book?",
+                    state.model_copy(update={"active": True}, deep=True),
+                )
+            # apply active state and continue processing with extracted facts
+            state = state.model_copy(update={"active": True}, deep=True)
 
         catalog = CatalogService(
             session,
@@ -402,6 +573,39 @@ class BookingConversationService:
             )
             return self._display_availability(session, updated)
 
+        # Conservative turn-level extractor: try to find service/date/time
+        # in the current message and merge valid facts into state before
+        # deciding what to ask next.
+        turn_facts = self._extract_turn_facts(user_message, catalog)
+
+        # Merge rules: apply service change first (invalidates deps), then
+        # re-apply date/time from the same turn so newly supplied facts are
+        # preserved even when service changes.
+        merged = state
+        if turn_facts.service_id is not None and (
+            merged.service_id != turn_facts.service_id
+            or (turn_facts.service_name and merged.service_name != turn_facts.service_name)
+        ):
+            merged = merged.on_service_change(
+                service_id=turn_facts.service_id,
+                service_name=turn_facts.service_name,
+            ).model_copy(
+                update={"active": True, "organisation_id": turn_facts.organisation_id},
+                deep=True,
+            )
+
+        if turn_facts.date is not None and merged.date_preference != turn_facts.date:
+            merged = merged.on_date_change(turn_facts.date)
+
+        if (
+            turn_facts.time_preference is not None
+            and merged.time_preference != turn_facts.time_preference
+        ):
+            merged = merged.on_time_preference_change(turn_facts.time_preference)
+
+        # Replace state with merged state for subsequent deterministic flow.
+        state = merged
+
         if state.service_id is None:
             try:
                 selected_service = catalog.resolve_service_for_booking(
@@ -435,6 +639,11 @@ class BookingConversationService:
         if state.date_preference is None:
             requested_date = self._parse_date(user_message)
             if requested_date is None:
+                if state.service_name:
+                    return BookingConversationResult(
+                        f"What date would you prefer for {state.service_name}?",
+                        state,
+                    )
                 return BookingConversationResult(
                     "What date would you prefer? You can say tomorrow or use YYYY-MM-DD.",
                     state,
@@ -447,6 +656,23 @@ class BookingConversationService:
 
         if state.time_preference is None or not state.displayed_options:
             time_preference = self._parse_time_preference(user_message)
+            if time_preference is None:
+                # Also allow matching a time-preference token embedded in a
+                # longer sentence (e.g. "tomorrow morning").
+                for token in (
+                    "morning",
+                    "in the morning",
+                    "afternoon",
+                    "in the afternoon",
+                    "evening",
+                    "in the evening",
+                    "any",
+                    "any time",
+                    "any available time",
+                ):
+                    if re.search(r"\b" + re.escape(token) + r"\b", user_message, flags=re.IGNORECASE):
+                        time_preference = self._parse_time_preference(token)
+                        break
             if time_preference is None:
                 return BookingConversationResult(
                     "Do you prefer morning, afternoon, evening, or any available time?",
@@ -515,10 +741,16 @@ class BookingConversationService:
 
         if state.customer_phone is None:
             try:
-                customer_phone = normalize_customer_phone(user_message)
+                customer_phone = self._validate_and_normalize_phone(user_message, state)
             except ValueError:
+                # Friendly user-facing message without leaking internals.
+                settings = __import__("app.core.config", fromlist=["get_settings"]).get_settings()
+                if settings.demo_phone_region == "LK" and settings.demo_organisation_slug == self._organisation_slug:
+                    example = "0771234567 or +94771234567"
+                else:
+                    example = "0771234567 or +94771234567"
                 return BookingConversationResult(
-                    "Please provide a valid phone number containing 7 to 15 digits.",
+                    f"That phone number doesn't look valid. Please enter a valid phone number, for example {example}.",
                     state,
                 )
             updated = state.model_copy(

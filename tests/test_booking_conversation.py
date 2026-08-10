@@ -588,3 +588,99 @@ def test_pending_booking_resumes_once_after_postgres_runtime_restart() -> None:
                     delete(Organisation).where(Organisation.id == organisation_id)
                 )
         engine.dispose()
+
+
+@pytest.mark.integration
+def test_one_line_compound_booking_extracts_service_date_and_time() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        # Single user utterance contains intent, service, date, and time.
+        with factory() as session:
+            turn = service.respond(
+                "I want to book an Initial Consultation tomorrow morning.",
+                session=session,
+            )
+        # The system should not ask repeatedly for service/date/time and
+        # should show available appointment times.
+        assert "available appointment times" in turn.response
+        snapshot = graph.get_state({"configurable": {"thread_id": turn.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.service_name == "Initial Consultation"
+        assert flow.date_preference == date(2026, 8, 11)
+        assert flow.time_preference == "morning"
+
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_demo_phone_rejection_and_acceptance() -> None:
+    settings, database_url = require_booking_test_settings()
+    # enable demo phone region for this test
+    # Ensure the booking flow's demo phone region is visible to runtime code
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    # Override the global cached settings used by get_settings() so the
+    # booking conversation validator sees the demo region in this test.
+    import app.core.config as _cfg
+    _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        # Start a booking that reaches the phone prompt.
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+            service.respond("Demo Customer", session=session, thread_id=intent.thread_id)
+            # Provide an invalid local demo phone
+            invalid = service.respond("077665544332", session=session, thread_id=intent.thread_id)
+            assert "doesn't look valid" in invalid.response or "valid phone number" in invalid.response
+            # Now provide a valid local demo phone
+            accepted = service.respond("0771234567", session=session, thread_id=intent.thread_id)
+            assert "Please confirm these booking details" in accepted.response or "Please confirm" in accepted.response
+
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()

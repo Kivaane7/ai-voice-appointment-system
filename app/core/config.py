@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     log_file: Path = Path("logs/app.log")
     demo_organisation_slug: str = "techorin-demo"
     demo_business_timezone: str = "Asia/Colombo"
+    # Optional demo phone region (ISO country code) for tenant-specific validation.
+    # When set to 'LK' the booking flow will accept Sri Lanka local numbers like
+    # 0771234567 and normalize them to +94771234567 for the demo tenant.
+    demo_phone_region: str | None = None
     catalog_result_limit: int = Field(default=10, ge=1, le=50)
     database_url: SecretStr | None = None
     test_database_url: SecretStr | None = None
