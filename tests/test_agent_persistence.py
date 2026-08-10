@@ -9,6 +9,7 @@ from alembic import command
 from alembic.config import Config
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 import pytest
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.engine import make_url
@@ -84,6 +85,48 @@ class FailingGraph:
         raise RuntimeError("provider unavailable")
 
 
+class PendingConfirmationGraph:
+    """Expose one pending interrupt to exercise service resume policy."""
+
+    def __init__(self) -> None:
+        self.calls: list[object] = []
+        self.configs: list[object | None] = []
+
+    def get_state(self, config: object) -> object:
+        del config
+        return SimpleNamespace(
+            values={
+                "pending_booking_proposal": {
+                    "proposal_id": "proposal-service-test"
+                }
+            },
+            tasks=(SimpleNamespace(interrupts=(object(),)),),
+        )
+
+    def invoke(
+        self,
+        input: object,
+        config: object | None = None,
+    ) -> dict[str, object]:
+        self.calls.append(input)
+        self.configs.append(config)
+        return {
+            "response": (
+                "Your appointment has been confirmed. Reference: APT-TEST-1."
+            ),
+            "booking_events": [
+                {
+                    "event_type": "booking_confirmation_approved",
+                    "status": "succeeded",
+                },
+                {
+                    "event_type": "booking_execution_succeeded",
+                    "status": "succeeded",
+                },
+            ],
+        }
+
+
 class ContextRecordingModel:
     """Deterministic model that records the exact model-visible messages."""
 
@@ -134,6 +177,70 @@ def require_test_database_url() -> str:
     if not database_name.endswith("_test"):
         pytest.fail("TEST_DATABASE_URL must target a database ending in _test")
     return database_url
+
+
+@pytest.mark.integration
+def test_pending_confirmation_requires_explicit_service_authorization() -> None:
+    """Ambiguous text is persisted but cannot resume the write boundary."""
+
+    database_url = require_test_database_url()
+    alembic_config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    alembic_config.attributes["database_url"] = database_url
+    engine = create_engine(database_url)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    graph = PendingConfirmationGraph()
+
+    command.upgrade(alembic_config, "head")
+    try:
+        with session_factory() as session:
+            service = ConversationAgentService(
+                graph=graph,
+                provider="gemini",
+                model_name="gemini-3.5-flash-lite",
+            )
+            ambiguous = service.respond("okay", session=session)
+            confirmed = service.respond(
+                "confirm booking",
+                session=session,
+                thread_id=ambiguous.thread_id,
+            )
+
+        assert graph.calls and len(graph.calls) == 1
+        assert isinstance(graph.calls[0], Command)
+        assert ambiguous.response == (
+            "Please say 'confirm booking' if you would like me to create this "
+            "appointment, or tell me what you would like to change."
+        )
+        assert confirmed.response.endswith("Reference: APT-TEST-1.")
+
+        with session_factory() as session:
+            messages = session.scalars(
+                select(AIMessage)
+                .where(AIMessage.conversation_id == ambiguous.conversation_id)
+                .order_by(AIMessage.id)
+            ).all()
+            events = session.scalars(
+                select(AIEvent)
+                .where(AIEvent.conversation_id == ambiguous.conversation_id)
+                .order_by(AIEvent.id)
+            ).all()
+
+        assert [(message.role, message.content) for message in messages] == [
+            ("user", "okay"),
+            ("assistant", ambiguous.response),
+            ("user", "confirm booking"),
+            ("assistant", confirmed.response),
+        ]
+        assert [event.event_type for event in events] == [
+            "booking_confirmation_resume",
+            "booking_confirmation_resume",
+            "booking_confirmation_approved",
+            "booking_execution_succeeded",
+        ]
+        assert all(event.error_message is None for event in events)
+    finally:
+        command.downgrade(alembic_config, "base")
+        engine.dispose()
 
 
 @pytest.mark.integration

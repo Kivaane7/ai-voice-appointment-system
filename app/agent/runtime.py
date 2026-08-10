@@ -13,6 +13,8 @@ from app.agent.tools import create_readonly_receptionist_tools
 from app.core.config import Settings
 from app.db.session import get_session_factory
 from app.services.agent import ConversationAgentService
+from app.services.booking import BookingExecutionService
+from app.services.booking_conversation import BookingConversationService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
 ModelFactory = Callable[[Settings], ChatModel]
@@ -56,11 +58,17 @@ def create_agent_runtime(
             checkpoint_resource.checkpointer,
             tools=tools,
             business_timezone=settings.demo_business_timezone,
+            booking_executor=BookingExecutionService(get_session_factory()),
         )
         service = ConversationAgentService(
             graph=graph,
             provider=settings.ai_provider,
             model_name=settings.gemini_model,
+            booking_conversation=BookingConversationService(
+                organisation_slug=settings.demo_organisation_slug,
+                business_timezone=settings.demo_business_timezone,
+                result_limit=settings.catalog_result_limit,
+            ),
         )
         return AgentRuntime(
             service=service,

@@ -18,10 +18,22 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     func,
+    text,
 )
+from sqlalchemy.dialects.postgresql import ExcludeConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+
+APPOINTMENT_STATUSES = (
+    "PENDING",
+    "CONFIRMED",
+    "COMPLETED",
+    "CANCELLED",
+    "NO_SHOW",
+    "RESCHEDULED",
+)
+BLOCKING_APPOINTMENT_STATUSES = ("PENDING", "CONFIRMED")
 
 
 class Location(Base):
@@ -232,6 +244,17 @@ class Appointment(Base):
             "end_time > start_time",
             name="valid_appointment_window",
         ),
+        ExcludeConstraint(
+            ("staff_id", "="),
+            (text("tstzrange(start_time, end_time, '[)')"), "&&"),
+            where=text("status IN ('PENDING', 'CONFIRMED')"),
+            using="gist",
+            name="excl_appointments_staff_active_overlap",
+        ),
+        UniqueConstraint(
+            "booking_idempotency_key",
+            name="uq_appointments_booking_idempotency_key",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
@@ -260,6 +283,7 @@ class Appointment(Base):
         index=True,
     )
     reference: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    booking_idempotency_key: Mapped[str | None] = mapped_column(String(64))
     start_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     end_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="CONFIRMED")

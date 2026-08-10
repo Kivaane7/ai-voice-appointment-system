@@ -59,6 +59,16 @@ class AvailabilitySummary:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class BookingServiceSelection:
+    """Trusted internal service identity used to prepare booking state."""
+
+    organisation_id: int
+    service_id: int
+    service_name: str
+    duration_minutes: int
+
+
 class CatalogService:
     """Read active services, assigned staff, and confirmed availability."""
 
@@ -155,6 +165,20 @@ class CatalogService:
             .limit(self._result_limit)
         ).all()
         return [StaffSummary(display_name=member.name) for member in staff]
+
+    def resolve_service_for_booking(
+        self,
+        service_name: str,
+    ) -> BookingServiceSelection:
+        """Resolve one active service to server-owned booking identifiers."""
+
+        organisation, service = self._resolve_service(service_name)
+        return BookingServiceSelection(
+            organisation_id=organisation.id,
+            service_id=service.id,
+            service_name=service.name,
+            duration_minutes=service.duration_minutes,
+        )
 
     def find_availability(
         self,
