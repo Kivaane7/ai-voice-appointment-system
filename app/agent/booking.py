@@ -7,7 +7,7 @@ from hashlib import sha256
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AliasChoices, BaseModel, Field, field_validator, model_validator
 
 TimePreference = Literal["morning", "afternoon", "evening", "any"]
 ProposalStatus = Literal[
@@ -30,6 +30,54 @@ def _non_empty(value: str, field_name: str) -> str:
     normalized = value.strip()
     if not normalized:
         raise ValueError(f"{field_name} is required.")
+    return normalized
+
+
+def normalize_customer_name(value: str) -> str:
+    """Return a trimmed customer name with harmless whitespace collapsed."""
+
+    normalized = " ".join(value.split())
+    if not normalized:
+        raise ValueError("Customer name is required.")
+    return normalized
+
+
+def normalize_customer_phone(value: str) -> str:
+    """Normalize presentation separators without guessing a country code."""
+
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("Customer phone is required.")
+
+    for separator in (" ", "\t", "\r", "\n", "-", "(", ")", "."):
+        normalized = normalized.replace(separator, "")
+
+    if normalized.startswith("00"):
+        normalized = f"+{normalized[2:]}"
+
+    digits = normalized[1:] if normalized.startswith("+") else normalized
+    if not digits.isdigit() or "+" in digits:
+        raise ValueError("Customer phone contains invalid characters.")
+    if not 7 <= len(digits) <= 15:
+        raise ValueError("Customer phone must contain between 7 and 15 digits.")
+    return normalized
+
+
+def normalize_customer_email(value: str | None) -> str | None:
+    """Normalize an optional email without performing mailbox verification."""
+
+    if value is None:
+        return None
+    normalized = value.strip().casefold()
+    if not normalized:
+        return None
+    if (
+        normalized.count("@") != 1
+        or normalized.startswith("@")
+        or normalized.endswith("@")
+        or any(character.isspace() for character in normalized)
+    ):
+        raise ValueError("Customer email is invalid.")
     return normalized
 
 
@@ -161,21 +209,118 @@ class SelectedSlot(BaseModel):
 
 
 class CustomerDraft(BaseModel):
-    """Minimum customer identity gathered before booking writes exist."""
+    """Validated new-customer identity; never an ORM object."""
 
-    name: str | None = None
-    phone: str | None = None
-    email: str | None = None
+    name: str
+    normalized_phone: str = Field(
+        validation_alias=AliasChoices("normalized_phone", "phone")
+    )
+    normalized_email: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("normalized_email", "email"),
+    )
 
-    @field_validator("name", "phone", "email")
+    @field_validator("name")
     @classmethod
-    def normalize_optional_text(cls, value: str | None) -> str | None:
-        """Keep optional customer fields serializable and trimmed."""
+    def normalize_name(cls, value: str) -> str:
+        """Require the minimum human identity needed for booking."""
 
-        if value is None:
-            return None
-        normalized = value.strip()
-        return normalized or None
+        return normalize_customer_name(value)
+
+    @field_validator("normalized_phone")
+    @classmethod
+    def normalize_phone(cls, value: str) -> str:
+        """Store a deterministic phone identity for future lookup/write use."""
+
+        return normalize_customer_phone(value)
+
+    @field_validator("normalized_email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        """Store optional email in a stable comparison form."""
+
+        return normalize_customer_email(value)
+
+
+class ExistingCustomerReference(BaseModel):
+    """Serializable reference to an existing tenant-owned customer."""
+
+    customer_id: int
+    organisation_id: int
+    stored_name: str
+    provided_name: str
+    normalized_phone: str
+    normalized_email: str | None = None
+    name_matches: bool | None = None
+
+    @field_validator("stored_name", "provided_name")
+    @classmethod
+    def normalize_names(cls, value: str) -> str:
+        """Keep both names explicit so differences are never overwritten."""
+
+        return normalize_customer_name(value)
+
+    @field_validator("normalized_phone")
+    @classmethod
+    def normalize_phone(cls, value: str) -> str:
+        """Require the canonical lookup phone in the checkpoint contract."""
+
+        return normalize_customer_phone(value)
+
+    @field_validator("normalized_email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        """Normalize optional stored email for safe serialization."""
+
+        return normalize_customer_email(value)
+
+    @model_validator(mode="after")
+    def derive_name_match(self) -> "ExistingCustomerReference":
+        """Expose name disagreement without mutating the stored customer."""
+
+        expected = self.stored_name.casefold() == self.provided_name.casefold()
+        if self.name_matches is not None and self.name_matches != expected:
+            raise ValueError("Customer name match flag is inconsistent.")
+        self.name_matches = expected
+        return self
+
+
+CustomerResolutionStatus = Literal["FOUND", "NOT_FOUND"]
+
+
+class CustomerResolution(BaseModel):
+    """Read-only, tenant-scoped result of resolving a customer phone."""
+
+    status: CustomerResolutionStatus
+    organisation_id: int
+    provided_name: str
+    normalized_phone: str
+    customer: ExistingCustomerReference | None = None
+
+    @field_validator("provided_name")
+    @classmethod
+    def normalize_name(cls, value: str) -> str:
+        return normalize_customer_name(value)
+
+    @field_validator("normalized_phone")
+    @classmethod
+    def normalize_phone(cls, value: str) -> str:
+        return normalize_customer_phone(value)
+
+    @model_validator(mode="after")
+    def validate_resolution(self) -> "CustomerResolution":
+        """Keep status, customer presence, and tenant identity consistent."""
+
+        if self.status == "FOUND" and self.customer is None:
+            raise ValueError("FOUND customer resolution requires a customer.")
+        if self.status == "NOT_FOUND" and self.customer is not None:
+            raise ValueError("NOT_FOUND customer resolution cannot include a customer.")
+        if (
+            self.customer is not None
+            and self.customer.organisation_id != self.organisation_id
+        ):
+            raise ValueError("Resolved customer organisation does not match lookup.")
+        return self
 
 
 class BookingProposal(BaseModel):
@@ -185,7 +330,11 @@ class BookingProposal(BaseModel):
     thread_id: str
     organisation_id: int
     selected_slot: SelectedSlot
-    customer: CustomerDraft = Field(default_factory=CustomerDraft)
+    customer_draft: CustomerDraft | None = Field(
+        default=None,
+        validation_alias=AliasChoices("customer_draft", "customer"),
+    )
+    existing_customer: ExistingCustomerReference | None = None
     created_at: datetime
     expires_at: datetime | None = None
     status: ProposalStatus = "ready_for_confirmation"
@@ -204,6 +353,15 @@ class BookingProposal(BaseModel):
 
         if self.organisation_id != self.selected_slot.organisation_id:
             raise ValueError("Proposal organisation does not match selected slot.")
+        if self.customer_draft is not None and self.existing_customer is not None:
+            raise ValueError(
+                "Proposal cannot contain both an existing customer and a new-customer draft."
+            )
+        if (
+            self.existing_customer is not None
+            and self.existing_customer.organisation_id != self.organisation_id
+        ):
+            raise ValueError("Proposal organisation does not match existing customer.")
         if self.expires_at is not None and self.expires_at <= self.created_at:
             raise ValueError("Proposal expiry must be after creation.")
         computed = self.compute_idempotency_key()
