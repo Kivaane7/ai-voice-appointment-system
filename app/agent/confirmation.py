@@ -28,6 +28,23 @@ _CHANGE = {
     "choose another time",
 }
 
+# Natural short affirmatives and negatives accepted only when the booking
+# thread is at an explicit pending confirmation state and the proposal matches.
+_NATURAL_AFFIRMATIVES = {
+    "yes",
+    "yes please",
+    "yeah",
+    "yep",
+}
+
+_NATURAL_NEGATIVES = {
+    "no",
+    "no thanks",
+    "dont book it",
+    "do not book",
+    "cancel this booking",
+}
+
 
 def _normalized_decision_text(value: str) -> str:
     normalized = value.strip().casefold().replace("’", "'")
@@ -47,6 +64,49 @@ def parse_confirmation_decision(value: str) -> ConfirmationDecision:
     if normalized in _CHANGE:
         return "CHANGE"
     return "AMBIGUOUS"
+
+
+def decide_confirmation_with_context(
+    value: str,
+    booking_flow: dict | None,
+    pending_proposal: dict | None,
+) -> ConfirmationDecision:
+    """Decide confirmation given the current booking context.
+
+    This accepts short natural affirmatives (e.g. "yes", "yeah") only when
+    the booking flow is explicitly awaiting confirmation for the same
+    proposal and no ambiguity exists. Otherwise it falls back to the
+    conservative `parse_confirmation_decision`.
+    """
+
+    normalized = _normalized_decision_text(value)
+
+    # If we don't have an explicit pending proposal and booking flow, defer
+    # to the conservative parser which will usually return AMBIGUOUS for
+    # short affirmatives.
+    if not pending_proposal or not booking_flow:
+        return parse_confirmation_decision(value)
+
+    # Ensure booking flow claims to be awaiting confirmation and the
+    # proposal identifiers match the pending interrupt metadata.
+    flow_conf = booking_flow.get("confirmation_state")
+    flow_prop = None
+    try:
+        flow_prop = booking_flow.get("proposal", {}) or {}
+    except Exception:
+        flow_prop = {}
+
+    prop_id = pending_proposal.get("proposal_id") if isinstance(pending_proposal, dict) else None
+    flow_prop_id = flow_prop.get("proposal_id")
+
+    if flow_conf == "pending_confirmation" and prop_id and flow_prop_id == prop_id:
+        if normalized in _NATURAL_AFFIRMATIVES:
+            return "CONFIRM"
+        if normalized in _NATURAL_NEGATIVES:
+            return "REJECT"
+
+    # fallback
+    return parse_confirmation_decision(value)
 
 
 def booking_confirmation_summary(proposal: BookingProposal) -> str:
@@ -71,8 +131,7 @@ def booking_confirmation_summary(proposal: BookingProposal) -> str:
         f"Duration: {slot.duration_minutes} minutes\n"
         f"Location: {location}\n"
         f"Customer: {customer_name}\n"
-        "Say 'confirm booking' to create the appointment, or tell me what "
-        "you would like to change."
+        "Would you like me to confirm this booking? You can say 'confirm booking' or simply 'yes', or tell me what you would like to change."
     )
 
 

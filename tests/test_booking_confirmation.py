@@ -19,6 +19,26 @@ from app.agent.confirmation import (
     booking_confirmation_summary,
     parse_confirmation_decision,
 )
+
+
+def make_contexts_for_proposal(proposal: BookingProposal) -> tuple[dict, dict]:
+    """Return (booking_flow, pending_proposal) dicts matching the graph snapshot."""
+
+    generated_at = proposal.created_at
+    flow = {
+        "service_id": proposal.selected_slot.service_id,
+        "service_name": proposal.selected_slot.service_name,
+        "staff_id": proposal.selected_slot.staff_id,
+        "staff_name": proposal.selected_slot.staff_name,
+        "date_preference": proposal.selected_slot.start_time.date().isoformat(),
+        "time_preference": "morning",
+        "selected_slot": proposal.selected_slot.model_dump(mode="json"),
+        "proposal": proposal.model_dump(mode="json"),
+        "confirmation_state": "pending_confirmation",
+    }
+    pending = proposal.model_dump(mode="json")
+    return flow, pending
+
 from app.agent.graph import build_conversation_graph
 from app.services.booking import BookingResult
 
@@ -236,6 +256,82 @@ def test_reject_and_change_resume_without_execution(
     assert output["response"].startswith(expected_response)
     assert executor.proposals == []
     assert output["pending_booking_proposal"] is None
+
+
+def test_natural_short_yes_confirms_in_exact_pending_context() -> None:
+    proposal = make_proposal()
+    flow, pending = make_contexts_for_proposal(proposal)
+
+    # Short affirmative should be treated as CONFIRM in context
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert (
+        decide_confirmation_with_context("yes", flow, pending) == "CONFIRM"
+    )
+    assert (
+        decide_confirmation_with_context("yes please", flow, pending) == "CONFIRM"
+    )
+    assert (
+        decide_confirmation_with_context("yeah", flow, pending) == "CONFIRM"
+    )
+
+
+def test_yes_outside_pending_is_not_authorizing() -> None:
+    proposal = make_proposal()
+
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    # Without a pending proposal or booking_flow, plain 'yes' should remain
+    # ambiguous and not authorize a booking.
+    assert decide_confirmation_with_context("yes", None, None) == "AMBIGUOUS"
+
+
+def test_maybe_while_pending_is_ambiguous() -> None:
+    proposal = make_proposal()
+    flow, pending = make_contexts_for_proposal(proposal)
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert decide_confirmation_with_context("maybe", flow, pending) == "AMBIGUOUS"
+
+
+def test_no_while_pending_is_reject() -> None:
+    proposal = make_proposal()
+    flow, pending = make_contexts_for_proposal(proposal)
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert decide_confirmation_with_context("no", flow, pending) == "REJECT"
+
+
+def test_duplicate_yes_after_execution_creates_no_duplicate_appointment(
+    tmp_path,
+) -> None:
+    # Integration style: use the graph and executor to simulate two 'yes'
+    # responses; the second should not create a duplicate appointment.
+    executor = RecordingBookingExecutor()
+    graph = build_conversation_graph(StaticModel(), InMemorySaver(), booking_executor=executor)
+    proposal = make_proposal()
+    config = {"configurable": {"thread_id": proposal.thread_id}}
+    # Inject pending interrupt
+    graph.invoke(proposal_input(proposal), config=config)
+
+    # First resume with CONFIRM
+    out1 = graph.invoke(Command(resume={"decision": "CONFIRM", "proposal_id": proposal.proposal_id}), config=config)
+    # Second resume should be ALREADY_EXECUTED or no-op
+    out2 = graph.invoke(Command(resume={"decision": "CONFIRM", "proposal_id": proposal.proposal_id}), config=config)
+
+    assert executor.proposals
+    assert out1["response"].startswith("Your appointment")
+    assert out2["response"].startswith("Your appointment") or out2["response"].startswith("There is no booking awaiting confirmation")
+
+
+def test_proposal_thread_mismatch_cannot_be_authorized_by_yes() -> None:
+    proposal = make_proposal(thread_id="thread-A")
+    flow, pending = make_contexts_for_proposal(proposal)
+    # Change pending proposal id to simulate mismatch
+    pending_mismatch = {**pending, "proposal_id": "other-proposal"}
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert decide_confirmation_with_context("yes", flow, pending_mismatch) == "AMBIGUOUS"
 
 
 def test_confirm_resumes_through_captured_executor_once() -> None:

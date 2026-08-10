@@ -9,7 +9,10 @@ from langgraph.types import Command
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agent.confirmation import parse_confirmation_decision
+from app.agent.confirmation import (
+    parse_confirmation_decision,
+    decide_confirmation_with_context,
+)
 from app.agent.graph import HistoryMessage
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
@@ -168,7 +171,16 @@ class ConversationAgentService:
                 event.event_type = "booking_confirmation_resume"
                 event.node_name = "await_booking_confirmation"
             if has_pending_interrupt:
-                decision = parse_confirmation_decision(user_message)
+                # When the graph is awaiting booking confirmation, we only
+                # accept short natural affirmatives ("yes", "yeah") if the
+                # booking flow explicitly references the same pending
+                # proposal and is in `pending_confirmation` state. Otherwise
+                # defer to the conservative parser.
+                booking_flow = snapshot_values.get("booking_flow")
+                pending_proposal_obj = snapshot_values.get("pending_booking_proposal")
+                decision = decide_confirmation_with_context(
+                    user_message, booking_flow, pending_proposal_obj
+                )
                 if decision == "AMBIGUOUS":
                     graph_output = {
                         "response": (
