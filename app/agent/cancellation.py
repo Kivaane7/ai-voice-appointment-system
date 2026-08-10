@@ -39,6 +39,9 @@ class VerifiedAppointment(BaseModel):
     organisation_id: int
     appointment_id: int
     customer_id: int
+    service_id: int | None = None
+    staff_id: int | None = None
+    location_id: int | None = None
     appointment_reference: str
     normalized_phone: str
     status: Literal["PENDING", "CONFIRMED"]

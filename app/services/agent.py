@@ -14,10 +14,12 @@ from app.agent.confirmation import (
     decide_confirmation_with_context,
 )
 from app.agent.cancellation_confirmation import decide_cancellation_with_context
+from app.agent.rescheduling_confirmation import decide_reschedule_with_context
 from app.agent.graph import HistoryMessage
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation_conversation import CancellationConversationService
+from app.services.rescheduling_conversation import RescheduleConversationService
 
 logger = logging.getLogger(__name__)
 
@@ -66,12 +68,14 @@ class ConversationAgentService:
         model_name: str,
         booking_conversation: BookingConversationService | None = None,
         cancellation_conversation: CancellationConversationService | None = None,
+        reschedule_conversation: RescheduleConversationService | None = None,
     ) -> None:
         self._graph = graph
         self._provider = provider
         self._model_name = model_name
         self._booking_conversation = booking_conversation
         self._cancellation_conversation = cancellation_conversation
+        self._reschedule_conversation = reschedule_conversation
 
     @staticmethod
     def _resolve_conversation(
@@ -172,13 +176,49 @@ class ConversationAgentService:
             pending_cancellation = snapshot_values.get(
                 "pending_cancellation_proposal"
             )
-            if has_pending_interrupt and pending_cancellation is not None:
+            pending_reschedule = snapshot_values.get(
+                "pending_reschedule_proposal"
+            )
+            if has_pending_interrupt and pending_reschedule is not None:
+                event.event_type = "reschedule_confirmation_resume"
+                event.node_name = "await_reschedule_confirmation"
+            elif has_pending_interrupt and pending_cancellation is not None:
                 event.event_type = "cancellation_confirmation_resume"
                 event.node_name = "await_cancellation_confirmation"
             elif has_pending_interrupt:
                 event.event_type = "booking_confirmation_resume"
                 event.node_name = "await_booking_confirmation"
-            if has_pending_interrupt and pending_cancellation is not None:
+            if has_pending_interrupt and pending_reschedule is not None:
+                reschedule_flow = snapshot_values.get("reschedule_flow")
+                decision = decide_reschedule_with_context(
+                    user_message,
+                    reschedule_flow,
+                    pending_reschedule,
+                )
+                if decision == "AMBIGUOUS":
+                    graph_output = {
+                        "response": (
+                            "Please say 'yes' or 'confirm reschedule' to "
+                            "reschedule this appointment, or say 'no' to keep it."
+                        ),
+                        "reschedule_events": [],
+                    }
+                else:
+                    proposal_id = (
+                        pending_reschedule.get("proposal_id")
+                        if isinstance(pending_reschedule, dict)
+                        else None
+                    )
+                    graph_output = self._graph.invoke(
+                        Command(
+                            resume={
+                                "decision": decision,
+                                "proposal_id": proposal_id,
+                            }
+                        ),
+                        config=graph_config,
+                    )
+            elif has_pending_interrupt and pending_cancellation is not None:
                 cancellation_flow = snapshot_values.get("cancellation_flow")
                 decision = decide_cancellation_with_context(
                     user_message,
@@ -249,6 +289,16 @@ class ConversationAgentService:
                     "user_message": user_message,
                     "include_introduction": include_introduction,
                 }
+                reschedule_turn = (
+                    self._reschedule_conversation.process(
+                        session=session,
+                        thread_id=str(conversation.thread_id),
+                        user_message=user_message,
+                        current_state=snapshot_values.get("reschedule_flow"),
+                    )
+                    if self._reschedule_conversation is not None
+                    else None
+                )
                 cancellation_turn = (
                     self._cancellation_conversation.process(
                         session=session,
@@ -257,6 +307,7 @@ class ConversationAgentService:
                         current_state=snapshot_values.get("cancellation_flow"),
                     )
                     if self._cancellation_conversation is not None
+                    and reschedule_turn is None
                     else None
                 )
                 booking_turn = (
@@ -268,9 +319,28 @@ class ConversationAgentService:
                     )
                     if self._booking_conversation is not None
                     and cancellation_turn is None
+                    and reschedule_turn is None
                     else None
                 )
-                if cancellation_turn is not None:
+                if reschedule_turn is not None:
+                    graph_input.update(
+                        {
+                            "reschedule_flow": (
+                                reschedule_turn.reschedule_flow.model_dump(
+                                    mode="json"
+                                )
+                            ),
+                            "application_response": reschedule_turn.response,
+                            "pending_reschedule_proposal": (
+                                reschedule_turn.pending_proposal.model_dump(
+                                    mode="json"
+                                )
+                                if reschedule_turn.pending_proposal is not None
+                                else None
+                            ),
+                        }
+                    )
+                elif cancellation_turn is not None:
                     graph_input.update(
                         {
                             "cancellation_flow": (
@@ -406,6 +476,27 @@ class ConversationAgentService:
                         conversation_id=conversation.id,
                         event_type=event_type,
                         node_name="cancellation_confirmation",
+                        status=event_status,
+                    )
+                )
+        reschedule_events = graph_output.get("reschedule_events", [])
+        if isinstance(reschedule_events, list):
+            for reschedule_event in reschedule_events:
+                if not isinstance(reschedule_event, dict):
+                    continue
+                event_type = str(
+                    reschedule_event.get("event_type", "reschedule_event")
+                )[:64]
+                event_status = (
+                    "failed"
+                    if reschedule_event.get("status") == "failed"
+                    else "succeeded"
+                )
+                session.add(
+                    AIEvent(
+                        conversation_id=conversation.id,
+                        event_type=event_type,
+                        node_name="reschedule_confirmation",
                         status=event_status,
                     )
                 )

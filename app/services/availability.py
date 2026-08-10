@@ -95,6 +95,7 @@ class AvailabilityService:
         service_id: int,
         requested_date: date,
         staff_id: int | None = None,
+        exclude_appointment_id: int | None = None,
         limit: int = 20,
     ) -> list[AvailableSlot]:
         """Return ordered future slots for one active tenant service."""
@@ -168,15 +169,18 @@ class AvailabilityService:
         )
         end_of_day = start_of_day + timedelta(days=1)
 
-        appointments = self._session.scalars(
-            select(Appointment).where(
+        appointments_query = select(Appointment).where(
                 Appointment.organisation_id == self._organisation_id,
                 Appointment.staff_id.in_(staff_names),
                 Appointment.status.in_(("PENDING", "CONFIRMED")),
                 Appointment.start_time < end_of_day,
                 Appointment.end_time > start_of_day,
             )
-        ).all()
+        if exclude_appointment_id is not None:
+            appointments_query = appointments_query.where(
+                Appointment.id != exclude_appointment_id
+            )
+        appointments = self._session.scalars(appointments_query).all()
         holds = self._session.scalars(
             select(AppointmentHold).where(
                 AppointmentHold.organisation_id == self._organisation_id,

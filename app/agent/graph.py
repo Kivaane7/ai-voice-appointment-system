@@ -23,6 +23,11 @@ from app.agent.cancellation_confirmation import (
     cancellation_confirmation_payload,
     cancellation_confirmation_summary,
 )
+from app.agent.rescheduling import RescheduleFlowState, RescheduleProposal
+from app.agent.rescheduling_confirmation import (
+    reschedule_confirmation_payload,
+    reschedule_confirmation_summary,
+)
 from app.agent.confirmation import (
     booking_confirmation_payload,
     booking_confirmation_summary,
@@ -30,6 +35,7 @@ from app.agent.confirmation import (
 from app.agent.prompts import build_receptionist_system_prompt
 from app.services.booking import BookingResult
 from app.services.cancellation import CancellationResult
+from app.services.rescheduling import RescheduleResult
 
 INTRODUCTION = "Hello, I'm the AI appointment assistant."
 
@@ -69,6 +75,10 @@ class AgentState(TypedDict):
     pending_cancellation_proposal: NotRequired[dict[str, object] | None]
     cancellation_decision: NotRequired[str | None]
     cancellation_events: NotRequired[list[dict[str, str]]]
+    reschedule_flow: NotRequired[dict[str, object]]
+    pending_reschedule_proposal: NotRequired[dict[str, object] | None]
+    reschedule_decision: NotRequired[str | None]
+    reschedule_events: NotRequired[list[dict[str, str]]]
     application_response: NotRequired[str | None]
 
 
@@ -98,6 +108,13 @@ class CancellationExecutor(Protocol):
 
     def execute(self, proposal: CancellationProposal) -> CancellationResult:
         """Execute one explicitly confirmed cancellation proposal."""
+
+
+class RescheduleExecutor(Protocol):
+    """Application-owned reschedule boundary kept outside model tools."""
+
+    def execute(self, proposal: RescheduleProposal) -> RescheduleResult:
+        """Execute one explicitly confirmed reschedule proposal."""
 
 
 class AgentResponseError(RuntimeError):
@@ -143,6 +160,7 @@ def build_conversation_graph(
     max_tool_rounds: int = 3,
     booking_executor: BookingExecutor | None = None,
     cancellation_executor: CancellationExecutor | None = None,
+    reschedule_executor: RescheduleExecutor | None = None,
 ):
     """Compile a history-aware model call and bounded read-only tool loop."""
 
@@ -272,6 +290,8 @@ def build_conversation_graph(
         return "execute_readonly_tools" if state.get("pending_tool_calls") else END
 
     def route_start(state: AgentState) -> str:
+        if state.get("pending_reschedule_proposal") is not None:
+            return "prepare_reschedule_confirmation"
         if state.get("pending_cancellation_proposal") is not None:
             return "prepare_cancellation_confirmation"
         if state.get("pending_booking_proposal") is not None:
@@ -286,6 +306,162 @@ def build_conversation_graph(
             "application_response": None,
             "booking_events": [],
             "cancellation_events": [],
+            "reschedule_events": [],
+        }
+
+    def prepare_reschedule_confirmation(state: AgentState) -> dict[str, object]:
+        proposal = RescheduleProposal.model_validate(
+            state["pending_reschedule_proposal"]
+        )
+        return {
+            "response": reschedule_confirmation_summary(proposal),
+            "application_response": None,
+            "reschedule_decision": None,
+            "reschedule_events": [
+                {
+                    "event_type": "reschedule_confirmation_requested",
+                    "status": "succeeded",
+                }
+            ],
+        }
+
+    def await_reschedule_confirmation(state: AgentState) -> dict[str, object]:
+        proposal = RescheduleProposal.model_validate(
+            state["pending_reschedule_proposal"]
+        )
+        resumed = interrupt(reschedule_confirmation_payload(proposal))
+        decision = resumed.get("decision") if isinstance(resumed, dict) else None
+        proposal_id = resumed.get("proposal_id") if isinstance(resumed, dict) else None
+        if proposal_id != proposal.proposal_id:
+            decision = "AMBIGUOUS"
+        if decision not in {"CONFIRM", "REJECT"}:
+            decision = "AMBIGUOUS"
+        return {"reschedule_decision": decision}
+
+    def route_after_reschedule_confirmation(state: AgentState) -> str:
+        if state.get("reschedule_decision") == "CONFIRM":
+            return "execute_confirmed_reschedule"
+        return "reject_reschedule"
+
+    def _format_reschedule_options(options: list[object]) -> str:
+        lines = ["Please choose another available replacement time:"]
+        for option in options:
+            ordinal = getattr(option, "ordinal", "")
+            starts_at = getattr(option, "start_time", None)
+            staff_name = getattr(option, "staff_name", "")
+            location_name = getattr(option, "location_name", None)
+            time_text = starts_at.strftime("%H:%M") if starts_at else ""
+            location = f" at {location_name}" if location_name else ""
+            lines.append(f"{ordinal}. {time_text} - {staff_name}{location}")
+        lines.append("Reply with first, second, third, or the option number.")
+        return "\n".join(lines)
+
+    def execute_confirmed_reschedule(state: AgentState) -> dict[str, object]:
+        proposal = RescheduleProposal.model_validate(
+            state["pending_reschedule_proposal"]
+        )
+        if reschedule_executor is None:
+            result = RescheduleResult(
+                status="FAILED",
+                message="The appointment could not be rescheduled.",
+            )
+        else:
+            result = reschedule_executor.execute(proposal)
+        succeeded = result.status in {"SUCCESS", "ALREADY_EXECUTED"}
+        if succeeded:
+            date_text = result.starts_at.date().isoformat() if result.starts_at else ""
+            time_text = result.starts_at.strftime("%H:%M") if result.starts_at else ""
+            location = result.location_name or "Not specified"
+            response = (
+                "Your appointment has been rescheduled. "
+                f"New reference: {result.replacement_reference}.\n"
+                f"Service: {result.service_name}\n"
+                f"Staff: {result.staff_name}\n"
+                f"Date: {date_text}\n"
+                f"Time: {time_text}\n"
+                f"Location: {location}\n"
+                "The previous appointment was replaced."
+            )
+            reschedule_flow = RescheduleFlowState.new_conversation().model_dump(
+                mode="json"
+            )
+        elif result.status == "SLOT_CONFLICT":
+            current = RescheduleFlowState.model_validate(
+                state.get("reschedule_flow", {})
+            )
+            reschedule_flow = current.model_copy(
+                update={
+                    "displayed_options": result.alternatives,
+                    "selected_slot": None,
+                    "proposal": None,
+                    "confirmation_state": None,
+                },
+                deep=True,
+            ).model_dump(mode="json")
+            response = result.message
+            if result.alternatives:
+                response += "\n" + _format_reschedule_options(result.alternatives)
+            else:
+                response += " Please choose another date or time preference."
+        elif result.status == "NO_CHANGE":
+            current = RescheduleFlowState.model_validate(
+                state.get("reschedule_flow", {})
+            )
+            reschedule_flow = current.model_copy(
+                update={
+                    "selected_slot": None,
+                    "proposal": None,
+                    "confirmation_state": None,
+                },
+                deep=True,
+            ).model_dump(mode="json")
+            response = result.message
+        else:
+            response = result.message
+            reschedule_flow = state.get("reschedule_flow", {})
+        return {
+            "response": response,
+            "reschedule_flow": reschedule_flow,
+            "pending_reschedule_proposal": None,
+            "reschedule_events": [
+                {
+                    "event_type": "reschedule_confirmation_approved",
+                    "status": "succeeded",
+                },
+                {
+                    "event_type": (
+                        "reschedule_execution_succeeded"
+                        if succeeded
+                        else "reschedule_slot_conflict"
+                        if result.status == "SLOT_CONFLICT"
+                        else "reschedule_execution_failed"
+                    ),
+                    "status": "succeeded" if succeeded else "failed",
+                },
+            ],
+        }
+
+    def reject_reschedule(state: AgentState) -> dict[str, object]:
+        current = RescheduleFlowState.model_validate(
+            state.get("reschedule_flow", {})
+        )
+        updated = current.model_copy(
+            update={"proposal": None, "confirmation_state": "rejected"},
+            deep=True,
+        )
+        return {
+            "response": (
+                "I have not rescheduled the appointment. "
+                "Your current appointment remains unchanged."
+            ),
+            "reschedule_flow": updated.model_dump(mode="json"),
+            "pending_reschedule_proposal": None,
+            "reschedule_events": [
+                {
+                    "event_type": "reschedule_confirmation_rejected",
+                    "status": "succeeded",
+                }
+            ],
         }
 
     def prepare_cancellation_confirmation(state: AgentState) -> dict[str, object]:
@@ -523,6 +699,16 @@ def build_conversation_graph(
     builder.add_node("execute_readonly_tools", execute_readonly_tools)
     builder.add_node("return_application_response", return_application_response)
     builder.add_node(
+        "prepare_reschedule_confirmation",
+        prepare_reschedule_confirmation,
+    )
+    builder.add_node(
+        "await_reschedule_confirmation",
+        await_reschedule_confirmation,
+    )
+    builder.add_node("execute_confirmed_reschedule", execute_confirmed_reschedule)
+    builder.add_node("reject_reschedule", reject_reschedule)
+    builder.add_node(
         "prepare_cancellation_confirmation",
         prepare_cancellation_confirmation,
     )
@@ -547,6 +733,7 @@ def build_conversation_graph(
         START,
         route_start,
         {
+            "prepare_reschedule_confirmation": "prepare_reschedule_confirmation",
             "prepare_cancellation_confirmation": "prepare_cancellation_confirmation",
             "prepare_booking_confirmation": "prepare_booking_confirmation",
             "return_application_response": "return_application_response",
@@ -563,6 +750,20 @@ def build_conversation_graph(
     )
     builder.add_edge("execute_readonly_tools", "respond_with_history")
     builder.add_edge("return_application_response", END)
+    builder.add_edge(
+        "prepare_reschedule_confirmation",
+        "await_reschedule_confirmation",
+    )
+    builder.add_conditional_edges(
+        "await_reschedule_confirmation",
+        route_after_reschedule_confirmation,
+        {
+            "execute_confirmed_reschedule": "execute_confirmed_reschedule",
+            "reject_reschedule": "reject_reschedule",
+        },
+    )
+    builder.add_edge("execute_confirmed_reschedule", END)
+    builder.add_edge("reject_reschedule", END)
     builder.add_edge(
         "prepare_cancellation_confirmation",
         "await_cancellation_confirmation",

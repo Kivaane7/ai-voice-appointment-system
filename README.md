@@ -172,12 +172,24 @@ uvicorn app.main:app --reload
 Open `http://127.0.0.1:8000/demo/` in a modern browser (Google Chrome, Microsoft Edge, or Apple Safari).
 Click **Start Speaking** to begin voice recognition or type directly into the text input.
 
+## Controlled appointment lifecycle
+
+The application now supports deterministic booking, cancellation, and
+same-service rescheduling through application-owned PostgreSQL services.
+Cancellation and rescheduling verify the appointment reference, normalized
+customer phone, and server-controlled organisation before revealing details.
+Every write requires an operation-specific LangGraph confirmation interrupt.
+Rescheduling preserves the original row as `RESCHEDULED`, creates one new
+`CONFIRMED` replacement, and records durable source-to-replacement lineage in
+`appointment_operations`. The language model has no unrestricted database-write
+tool.
+
 ## Scope boundary
 
 The following work belongs in later checkpoints and is deliberately excluded here:
 
-- Creating, cancelling, or rescheduling appointments
-- Human-in-the-loop approval
+- Service-changing reschedules
 - Manual or scheduled triggers
 - RAG, vector databases, and pgvector
+- Notifications and reminders
 - Paid telephony and real incoming/outgoing calls

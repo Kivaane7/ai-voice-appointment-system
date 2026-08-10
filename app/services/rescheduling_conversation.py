@@ -1,0 +1,387 @@
+"""Deterministic conversational collection for appointment rescheduling."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+import re
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
+
+from app.agent.booking import (
+    DisplayedSlotOption,
+    SelectedSlot,
+    SlotSelectionError,
+    TimePreference,
+    normalize_customer_phone,
+    resolve_displayed_slot_option,
+)
+from app.agent.rescheduling import RescheduleFlowState, RescheduleProposal
+from app.services.availability import AvailabilityService
+from app.services.cancellation import CancellationVerificationService
+
+_REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
+_PHONE_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])"
+)
+_NEUTRAL_FAILURE = "I couldn't verify an active appointment using those details."
+_WEEKDAYS = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
+
+
+@dataclass(frozen=True)
+class RescheduleConversationResult:
+    response: str
+    reschedule_flow: RescheduleFlowState
+    pending_proposal: RescheduleProposal | None = None
+
+
+class RescheduleConversationService:
+    """Collect verified source and real target facts before approval."""
+
+    def __init__(
+        self,
+        *,
+        organisation_slug: str,
+        business_timezone: str,
+        result_limit: int = 3,
+        now_factory: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._organisation_slug = organisation_slug
+        self._timezone = ZoneInfo(business_timezone)
+        self._result_limit = max(1, min(result_limit, 3))
+        self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
+
+    @staticmethod
+    def _is_reschedule_intent(message: str) -> bool:
+        normalized = " ".join(message.casefold().split())
+        return bool(
+            re.search(r"\b(reschedule|rescheduling)\b", normalized)
+            or re.search(r"\bmove\b.*(?:\bappointment\b|\bapt-)", normalized)
+        )
+
+    @staticmethod
+    def _extract_reference(message: str) -> str | None:
+        match = _REFERENCE_PATTERN.search(message)
+        return match.group(0).upper() if match is not None else None
+
+    @staticmethod
+    def _extract_phone(message: str) -> str | None:
+        match = _PHONE_PATTERN.search(message)
+        if match is None:
+            return None
+        try:
+            return normalize_customer_phone(match.group(0))
+        except ValueError:
+            return None
+
+    def _parse_date(self, message: str) -> date | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        today = self._now_factory().astimezone(self._timezone).date()
+        if re.search(r"\btomorrow\b", normalized):
+            return today + timedelta(days=1)
+        if re.search(r"\btoday\b", normalized):
+            return today
+        iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
+        if iso_match is not None:
+            try:
+                parsed = date.fromisoformat(iso_match.group(1))
+            except ValueError:
+                return None
+            return parsed if parsed >= today else None
+        weekday_match = re.search(
+            r"\bnext\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+            normalized,
+        )
+        if weekday_match is None:
+            return None
+        target_weekday = _WEEKDAYS[weekday_match.group(1)]
+        days_ahead = (target_weekday - today.weekday()) % 7
+        return today + timedelta(days=days_ahead or 7)
+
+    @staticmethod
+    def _parse_time_preference(message: str) -> TimePreference | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if "any available time" in normalized or re.search(
+            r"\bany\s+time\b", normalized
+        ):
+            return "any"
+        for preference in ("morning", "afternoon", "evening"):
+            if re.search(rf"\b{preference}\b", normalized):
+                return preference  # type: ignore[return-value]
+        if normalized == "any":
+            return "any"
+        return None
+
+    @staticmethod
+    def _current_summary(state: RescheduleFlowState) -> str:
+        appointment = state.verified_appointment
+        if appointment is None:
+            return ""
+        return (
+            "I verified your current appointment:\n"
+            f"Reference: {appointment.appointment_reference}\n"
+            f"Service: {appointment.service_name}\n"
+            f"Staff: {appointment.staff_name}\n"
+            f"Date: {appointment.starts_at.date().isoformat()}\n"
+            f"Time: {appointment.starts_at.strftime('%H:%M')} - "
+            f"{appointment.ends_at.strftime('%H:%M')}\n"
+            f"Location: {appointment.location_name or 'Not specified'}"
+        )
+
+    def _display_availability(
+        self,
+        session: Session,
+        state: RescheduleFlowState,
+        *,
+        include_current_summary: bool = False,
+    ) -> RescheduleConversationResult:
+        source = state.verified_appointment
+        if (
+            source is None
+            or state.requested_date is None
+            or state.time_preference is None
+        ):
+            return RescheduleConversationResult(
+                "Please provide the missing reschedule details.", state
+            )
+        slots = AvailabilityService(
+            session,
+            source.organisation_id,
+            now_factory=self._now_factory,
+        ).get_available_slots(
+            service_id=source.service_id,
+            requested_date=state.requested_date,
+            exclude_appointment_id=source.appointment_id,
+            limit=50,
+        )
+        if state.time_preference != "any":
+            windows = {
+                "morning": (0, 12),
+                "afternoon": (12, 17),
+                "evening": (17, 24),
+            }
+            start_hour, end_hour = windows[state.time_preference]
+            slots = [
+                slot
+                for slot in slots
+                if start_hour
+                <= slot.starts_at.astimezone(self._timezone).hour
+                < end_hour
+            ]
+        generated_at = self._now_factory()
+        displayed = [
+            DisplayedSlotOption(
+                ordinal=index,
+                organisation_id=source.organisation_id,
+                service_id=source.service_id,
+                service_name=source.service_name,
+                staff_id=slot.staff_id,
+                staff_name=slot.staff_name,
+                location_id=slot.location_id,
+                location_name=slot.location_name,
+                start_time=slot.starts_at,
+                end_time=slot.ends_at,
+                duration_minutes=int(
+                    (slot.ends_at - slot.starts_at).total_seconds() // 60
+                ),
+                generated_at=generated_at,
+            )
+            for index, slot in enumerate(slots[: self._result_limit], start=1)
+        ]
+        updated = state.model_copy(
+            update={"displayed_options": displayed}, deep=True
+        )
+        prefix = self._current_summary(updated) + "\n" if include_current_summary else ""
+        if not displayed:
+            return RescheduleConversationResult(
+                prefix
+                + f"There are no matching {state.time_preference} slots for "
+                f"{source.service_name} on {state.requested_date.isoformat()}. "
+                "Please choose another date or time preference.",
+                updated,
+            )
+        lines = [prefix + "Here are the available replacement times:"]
+        for option in displayed:
+            location = f" at {option.location_name}" if option.location_name else ""
+            lines.append(
+                f"{option.ordinal}. {option.start_time.strftime('%H:%M')} - "
+                f"{option.staff_name}{location}"
+            )
+        lines.append("Reply with first, second, third, or the option number.")
+        return RescheduleConversationResult("\n".join(lines), updated)
+
+    def _proposal(
+        self,
+        *,
+        thread_id: str,
+        state: RescheduleFlowState,
+    ) -> RescheduleConversationResult:
+        source = state.verified_appointment
+        target = state.selected_slot
+        if (
+            source is None
+            or target is None
+            or state.requested_date is None
+            or state.time_preference is None
+        ):
+            return RescheduleConversationResult(
+                "Please provide the missing reschedule details.", state
+            )
+        if (
+            source.staff_id == target.staff_id
+            and source.location_id == target.location_id
+            and source.starts_at == target.start_time
+            and source.ends_at == target.end_time
+        ):
+            return RescheduleConversationResult(
+                "The appointment is already scheduled for that slot. "
+                "Please choose another option.",
+                state.model_copy(update={"selected_slot": None}, deep=True),
+            )
+        created_at = self._now_factory()
+        proposal = RescheduleProposal(
+            thread_id=thread_id,
+            source_appointment=source,
+            target_slot=target,
+            requested_date=state.requested_date,
+            time_preference=state.time_preference,
+            created_at=created_at,
+            expires_at=created_at + timedelta(minutes=15),
+        )
+        updated = state.model_copy(
+            update={
+                "proposal": proposal,
+                "confirmation_state": "pending_confirmation",
+            },
+            deep=True,
+        )
+        return RescheduleConversationResult("", updated, proposal)
+
+    def process(
+        self,
+        *,
+        session: Session,
+        thread_id: str,
+        user_message: str,
+        current_state: dict[str, object] | RescheduleFlowState | None,
+    ) -> RescheduleConversationResult | None:
+        state = RescheduleFlowState.model_validate(current_state or {})
+        if not state.active:
+            if not self._is_reschedule_intent(user_message):
+                return None
+            state = state.model_copy(update={"active": True}, deep=True)
+
+        if re.search(
+            r"\b(change|different|another)\b.*\bservice\b",
+            user_message,
+            flags=re.IGNORECASE,
+        ):
+            return RescheduleConversationResult(
+                "This reschedule flow keeps the same service. To change the "
+                "service, please keep this appointment and start a separate booking.",
+                state,
+            )
+
+        reference = state.appointment_reference or self._extract_reference(user_message)
+        phone = state.normalized_phone or self._extract_phone(user_message)
+        parsed_date = self._parse_date(user_message)
+        parsed_time = self._parse_time_preference(user_message)
+        requested_date = parsed_date or state.requested_date
+        time_preference = parsed_time or state.time_preference
+        state = state.model_copy(
+            update={
+                "appointment_reference": reference,
+                "normalized_phone": phone,
+                "requested_date": requested_date,
+                "time_preference": time_preference,
+            },
+            deep=True,
+        )
+        if reference is None:
+            return RescheduleConversationResult(
+                "What is the appointment reference?", state
+            )
+        if phone is None:
+            return RescheduleConversationResult(
+                "What phone number was used for the appointment?", state
+            )
+
+        just_verified = state.verified_appointment is None
+        if just_verified:
+            verified = CancellationVerificationService(
+                session,
+                organisation_slug=self._organisation_slug,
+                now_factory=self._now_factory,
+            ).verify(
+                appointment_reference=reference,
+                normalized_phone=phone,
+            )
+            if verified is None:
+                return RescheduleConversationResult(
+                    _NEUTRAL_FAILURE
+                    + " Please provide the appointment reference and phone number again.",
+                    RescheduleFlowState(active=True),
+                )
+            state = state.model_copy(
+                update={"verified_appointment": verified}, deep=True
+            )
+
+        if state.requested_date is None:
+            return RescheduleConversationResult(
+                self._current_summary(state)
+                + "\nWhat new date would you prefer? You can say tomorrow, "
+                "next Tuesday, or use YYYY-MM-DD.",
+                state,
+            )
+        if state.time_preference is None:
+            prefix = self._current_summary(state) + "\n" if just_verified else ""
+            return RescheduleConversationResult(
+                prefix
+                + "Do you prefer morning, afternoon, evening, or any available time?",
+                state,
+            )
+        if not state.displayed_options:
+            return self._display_availability(
+                session, state, include_current_summary=just_verified
+            )
+
+        if state.selected_slot is None:
+            try:
+                option = resolve_displayed_slot_option(
+                    user_message.strip().rstrip(".!?"),
+                    state.displayed_options,
+                )
+            except SlotSelectionError:
+                # A new date or time preference replaces prior displayed slots.
+                parsed_date = self._parse_date(user_message)
+                parsed_time = self._parse_time_preference(user_message)
+                if parsed_date is not None or parsed_time is not None:
+                    updated = state.model_copy(
+                        update={
+                            "requested_date": parsed_date or state.requested_date,
+                            "time_preference": parsed_time or state.time_preference,
+                            "displayed_options": [],
+                        },
+                        deep=True,
+                    )
+                    return self._display_availability(session, updated)
+                return RescheduleConversationResult(
+                    "Please choose one of the displayed options by number, "
+                    "such as first or second.",
+                    state,
+                )
+            selected = SelectedSlot.from_displayed_option(option)
+            updated = state.model_copy(
+                update={"selected_slot": selected}, deep=True
+            )
+            return self._proposal(thread_id=thread_id, state=updated)
+
+        return self._proposal(thread_id=thread_id, state=state)

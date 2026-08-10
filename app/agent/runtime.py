@@ -17,6 +17,8 @@ from app.services.booking import BookingExecutionService
 from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation import CancellationExecutionService
 from app.services.cancellation_conversation import CancellationConversationService
+from app.services.rescheduling import RescheduleExecutionService
+from app.services.rescheduling_conversation import RescheduleConversationService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
 ModelFactory = Callable[[Settings], ChatModel]
@@ -64,6 +66,10 @@ def create_agent_runtime(
             cancellation_executor=CancellationExecutionService(
                 get_session_factory()
             ),
+            reschedule_executor=RescheduleExecutionService(
+                get_session_factory(),
+                result_limit=settings.catalog_result_limit,
+            ),
         )
         service = ConversationAgentService(
             graph=graph,
@@ -76,6 +82,11 @@ def create_agent_runtime(
             ),
             cancellation_conversation=CancellationConversationService(
                 organisation_slug=settings.demo_organisation_slug,
+            ),
+            reschedule_conversation=RescheduleConversationService(
+                organisation_slug=settings.demo_organisation_slug,
+                business_timezone=settings.demo_business_timezone,
+                result_limit=settings.catalog_result_limit,
             ),
         )
         return AgentRuntime(
