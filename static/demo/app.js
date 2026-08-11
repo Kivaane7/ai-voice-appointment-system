@@ -545,6 +545,7 @@
   ───────────────────────────────────────────────────────── */
 
   recognition = initSpeechRecognition();
+  showVoiceChannel("web");
 
   /* ─────────────────────────────────────────────────────────
      EVENT LISTENERS — Mode Tabs
