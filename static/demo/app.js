@@ -1,0 +1,821 @@
+/**
+ * Techorin AI Appointment Assistant — Client Application
+ * Channel: Chat + Browser Web Voice (Phone Call: future)
+ * Backend: POST /agent/message (relative URL only)
+ * All dynamic content rendered via textContent only.
+ */
+
+(function () {
+  "use strict";
+
+  /* ── Constants ─────────────────────────────────────────── */
+  const STORAGE_KEY_THREAD = "appointment_thread_id";
+  const REQUEST_TIMEOUT_MS = 30000;
+  const VOICE_LISTENING_TIMEOUT_MS = 45000;
+  const AGENT_MESSAGE_ENDPOINT = "/agent/message";
+
+  /* ── Application State ──────────────────────────────────── */
+  let currentThreadId = sessionStorage.getItem(STORAGE_KEY_THREAD) || null;
+  let isListening = false;
+  let isMuted = false;
+  let isSending = false;
+  let recognition = null;
+  let manualListening = false;
+  let voiceFinalTranscriptBuffer = "";
+  let voiceRestartTimer = null;
+  let voiceListeningTimeout = null;
+  let currentMode = "chat";       // "chat" | "voice"
+  let currentVoiceChannel = "web"; // "web" | "phone"
+
+  /* ── DOM — Header ───────────────────────────────────────── */
+  const statusIndicator = document.getElementById("status-indicator");
+  const statusText = document.getElementById("status-text");
+
+  /* ── DOM — Banners ──────────────────────────────────────── */
+  const bannerUnsupported = document.getElementById("banner-unsupported");
+  const bannerPermission = document.getElementById("banner-permission");
+
+  /* ── DOM — Mode Tabs ─────────────────────────────────────── */
+  const tabChat = document.getElementById("tab-chat");
+  const tabVoice = document.getElementById("tab-voice");
+  const viewChat = document.getElementById("view-chat");
+  const viewVoice = document.getElementById("view-voice");
+
+  /* ── DOM — Chat View ─────────────────────────────────────── */
+  const chatTranscript = document.getElementById("chat-transcript");
+  const chatScrollContainer = chatTranscript ? chatTranscript.closest(".chat-section") : null;
+  const quickStartChips = document.getElementById("quick-start-chips");
+  const loadingIndicator = document.getElementById("loading-indicator");
+  const chatForm = document.getElementById("chat-form");
+  const messageInput = document.getElementById("message-input");
+  const btnSend = document.getElementById("btn-send");
+  const btnStartSpeaking = document.getElementById("btn-start-speaking");
+  const voiceInterim = document.getElementById("voice-interim");
+
+  /* ── DOM — Voice View ─────────────────────────────────────── */
+  const btnVoiceChannelWeb = document.getElementById("btn-voice-channel-web");
+  const btnVoiceChannelPhone = document.getElementById("btn-voice-channel-phone");
+  const panelWebVoice = document.getElementById("panel-web-voice");
+  const panelPhoneCall = document.getElementById("panel-phone-call");
+
+  const voiceOrb = document.getElementById("voice-orb");
+  const voiceStateTitle = document.getElementById("voice-state-title");
+  const voiceStateSub = document.getElementById("voice-state-sub");
+
+  const voiceTranscriptBox = document.getElementById("voice-transcript-box");
+  const voiceTranscriptText = document.getElementById("voice-transcript-text");
+  const btnSendTranscript = document.getElementById("btn-send-transcript");
+  const btnRetryVoice = document.getElementById("btn-retry-voice");
+
+  const voiceControlsIdle = document.getElementById("voice-controls-idle");
+  const voiceControlsListening = document.getElementById("voice-controls-listening");
+  const btnVoiceToggle = document.getElementById("btn-voice-toggle");
+  const voiceActionLabel = document.getElementById("voice-action-label");
+  const btnStopListening = document.getElementById("btn-stop-listening");
+
+  /* ── DOM — Phone Future Panel ────────────────────────────── */
+  const btnPhoneUseWeb = document.getElementById("btn-phone-use-web");
+  const btnPhoneUseChat = document.getElementById("btn-phone-use-chat");
+
+  /* ── DOM — Card Footer ───────────────────────────────────── */
+  const btnMute = document.getElementById("btn-mute");
+  const muteLabel = document.getElementById("mute-label");
+  const btnNewChat = document.getElementById("btn-new-chat");
+
+  /* ── Initial UI State ────────────────────────────────────── */
+  if (loadingIndicator) {
+    loadingIndicator.hidden = true;
+    loadingIndicator.setAttribute("aria-hidden", "true");
+  }
+  if (bannerPermission) {
+    bannerPermission.hidden = true;
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     HELPER FUNCTIONS — required by tests
+  ───────────────────────────────────────────────────────── */
+
+  function setLoading(isLoading) {
+    if (loadingIndicator) {
+      loadingIndicator.hidden = !isLoading;
+      loadingIndicator.setAttribute("aria-hidden", String(!isLoading));
+    }
+    if (isLoading && currentMode === "voice") {
+      setVoiceOrbState("thinking", "Checking that for you…", "Your receptionist is reviewing availability.");
+    }
+  }
+
+  function showUnsupportedWarning() {
+    if (bannerUnsupported) bannerUnsupported.hidden = false;
+    if (bannerPermission) bannerPermission.hidden = true;
+  }
+
+  function showMicrophonePermissionWarning() {
+    if (bannerUnsupported) bannerUnsupported.hidden = true;
+    if (bannerPermission) bannerPermission.hidden = false;
+  }
+
+  function clearMicrophonePermissionWarning() {
+    if (bannerPermission) bannerPermission.hidden = true;
+  }
+
+  function setSpeechRecognitionAvailable(isAvailable) {
+    if (isAvailable) {
+      if (bannerUnsupported) bannerUnsupported.hidden = true;
+    } else {
+      showUnsupportedWarning();
+    }
+  }
+
+  function resetRequestState() {
+    isSending = false;
+    if (btnSend) btnSend.disabled = false;
+    if (messageInput) messageInput.disabled = false;
+    setLoading(false);
+    focusMessageInputIfChatReady();
+  }
+
+  function clearVoiceTimers() {
+    if (voiceRestartTimer) {
+      clearTimeout(voiceRestartTimer);
+      voiceRestartTimer = null;
+    }
+    if (voiceListeningTimeout) {
+      clearTimeout(voiceListeningTimeout);
+      voiceListeningTimeout = null;
+    }
+  }
+
+  function resetVoiceTranscriptBuffers() {
+    voiceFinalTranscriptBuffer = "";
+    if (voiceInterim) voiceInterim.textContent = "";
+    updateVoiceTranscriptReview("");
+    setTranscriptActionAvailability(false);
+  }
+
+  function stopRecognitionFor(reason) {
+    manualListening = false;
+    clearVoiceTimers();
+    if (recognition && isListening) {
+      try { recognition.stop(); } catch (_) {}
+    }
+    if (reason === "send" || reason === "new-conversation") {
+      resetVoiceTranscriptBuffers();
+      hideVoiceTranscriptReview();
+    }
+  }
+
+  function armVoiceListeningTimeout() {
+    if (voiceListeningTimeout) clearTimeout(voiceListeningTimeout);
+    voiceListeningTimeout = setTimeout(function () {
+      manualListening = false;
+      if (recognition && isListening) {
+        try { recognition.stop(); } catch (_) {}
+      }
+      setStatus("ready", "Ready");
+      setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
+      if (voiceFinalTranscriptBuffer.trim()) {
+        setTranscriptActionAvailability(true);
+        showVoiceControls("transcript");
+      } else {
+        updateVoiceTranscriptReview("No speech was captured. Click Start Speaking to try again.");
+        setTranscriptActionAvailability(false);
+        showVoiceControls("transcript");
+      }
+    }, VOICE_LISTENING_TIMEOUT_MS);
+  }
+
+  function scrollTranscriptToLatest() {
+    const scrollTarget = chatScrollContainer || chatTranscript;
+    if (!scrollTarget) return;
+    window.requestAnimationFrame(function () {
+      scrollTarget.scrollTop = scrollTarget.scrollHeight;
+      window.requestAnimationFrame(function () {
+        scrollTarget.scrollTop = scrollTarget.scrollHeight;
+      });
+      window.setTimeout(function () {
+        scrollTarget.scrollTop = scrollTarget.scrollHeight;
+      }, 0);
+    });
+  }
+
+  function updateVoiceTranscriptReview(text) {
+    if (!voiceTranscriptText) return;
+    voiceTranscriptText.textContent = text;
+  }
+
+  function showVoiceTranscriptReview() {
+    if (voiceTranscriptBox) {
+      voiceTranscriptBox.hidden = false;
+    }
+  }
+
+  function hideVoiceTranscriptReview() {
+    if (voiceTranscriptBox) {
+      voiceTranscriptBox.hidden = true;
+    }
+  }
+
+  function resetVoiceReviewForListening() {
+    showVoiceTranscriptReview();
+    updateVoiceTranscriptReview("Listening… your words will appear here for review before sending.");
+  }
+
+  function setTranscriptActionAvailability(canSend) {
+    if (btnSendTranscript) {
+      btnSendTranscript.disabled = !canSend;
+    }
+    if (btnRetryVoice) {
+      btnRetryVoice.disabled = false;
+    }
+  }
+
+  function focusMessageInputIfChatReady() {
+    if (
+      currentMode !== "chat" ||
+      isListening ||
+      manualListening ||
+      currentVoiceChannel === "phone" ||
+      !messageInput ||
+      messageInput.disabled
+    ) {
+      return;
+    }
+    window.requestAnimationFrame(function () {
+      if (
+        currentMode === "chat" &&
+        !isListening &&
+        !manualListening &&
+        currentVoiceChannel !== "phone" &&
+        messageInput &&
+        !messageInput.disabled
+      ) {
+        messageInput.focus();
+      }
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     STATUS
+  ───────────────────────────────────────────────────────── */
+
+  function setStatus(state, text) {
+    if (statusIndicator) {
+      statusIndicator.className = "status-pill status-" + state;
+    }
+    if (statusText) {
+      statusText.textContent = text;
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     VOICE ORB STATE
+  ───────────────────────────────────────────────────────── */
+
+  function setVoiceOrbState(stateClass, title, subtitle) {
+    if (!voiceOrb) return;
+    voiceOrb.className = "voice-orb state-" + stateClass;
+    if (voiceStateTitle) voiceStateTitle.textContent = title;
+    if (voiceStateSub) voiceStateSub.textContent = subtitle;
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     VOICE PROGRESSIVE DISCLOSURE
+  ───────────────────────────────────────────────────────── */
+
+  function showVoiceControls(which) {
+    // which: "idle" | "listening" | "transcript"
+    if (voiceControlsIdle) voiceControlsIdle.hidden = (which !== "idle");
+    if (voiceControlsListening) voiceControlsListening.hidden = (which !== "listening");
+    if (which === "listening" || which === "transcript") {
+      showVoiceTranscriptReview();
+    } else {
+      hideVoiceTranscriptReview();
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     MODE SWITCHER
+  ───────────────────────────────────────────────────────── */
+
+  function switchMode(mode) {
+    currentMode = mode;
+    if (mode === "chat") {
+      tabChat.classList.add("active");
+      tabChat.setAttribute("aria-selected", "true");
+      tabVoice.classList.remove("active");
+      tabVoice.setAttribute("aria-selected", "false");
+      viewChat.hidden = false;
+      viewChat.classList.add("active-view");
+      viewVoice.hidden = true;
+      viewVoice.classList.remove("active-view");
+      scrollTranscriptToLatest();
+    } else {
+      tabVoice.classList.add("active");
+      tabVoice.setAttribute("aria-selected", "true");
+      tabChat.classList.remove("active");
+      tabChat.setAttribute("aria-selected", "false");
+      viewVoice.hidden = false;
+      viewVoice.classList.add("active-view");
+      viewChat.hidden = true;
+      viewChat.classList.remove("active-view");
+      // Restore voice channel sub-state
+      showVoiceChannel(currentVoiceChannel);
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     VOICE CHANNEL SUB-SELECTOR
+  ───────────────────────────────────────────────────────── */
+
+  function showVoiceChannel(channel) {
+    currentVoiceChannel = channel;
+    const isWeb = (channel === "web");
+
+    if (btnVoiceChannelWeb) {
+      btnVoiceChannelWeb.classList.toggle("active", isWeb);
+      btnVoiceChannelWeb.setAttribute("aria-pressed", String(isWeb));
+    }
+    if (btnVoiceChannelPhone) {
+      btnVoiceChannelPhone.classList.toggle("active", !isWeb);
+      btnVoiceChannelPhone.setAttribute("aria-pressed", String(!isWeb));
+    }
+    if (panelWebVoice) panelWebVoice.hidden = !isWeb;
+    if (panelPhoneCall) panelPhoneCall.hidden = isWeb;
+
+    if (isWeb && !isListening) {
+      setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
+      showVoiceControls("idle");
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     MARKDOWN STRIP (for TTS only — never for display)
+  ───────────────────────────────────────────────────────── */
+
+  function stripMarkdown(text) {
+    if (!text) return "";
+    return text
+      .replace(/\*\*(.*?)\*\*/g, "$1")
+      .replace(/\*(.*?)\*/g, "$1")
+      .replace(/`(.*?)`/g, "$1")
+      .replace(/^#+\s+/gm, "")
+      .replace(/^[-*+]\s+/gm, "")
+      .trim();
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     APPEND MESSAGE — textContent only for XSS safety
+  ───────────────────────────────────────────────────────── */
+
+  function appendMessage(sender, text) {
+    if (!chatTranscript) return;
+
+    const bubble = document.createElement("div");
+    const isUser = sender === "You";
+    bubble.className = "message-bubble " + (isUser ? "user-bubble" : "assistant-bubble");
+
+    const senderDiv = document.createElement("div");
+    senderDiv.className = "message-sender";
+    senderDiv.textContent = sender;
+
+    const textDiv = document.createElement("div");
+    textDiv.className = "message-text";
+    textDiv.textContent = text;
+
+    bubble.appendChild(senderDiv);
+    bubble.appendChild(textDiv);
+    chatTranscript.appendChild(bubble);
+
+    // Hide suggestion chips once conversation starts
+    if (quickStartChips && chatTranscript.children.length >= 1) {
+      quickStartChips.style.display = "none";
+    }
+
+    scrollTranscriptToLatest();
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     SPEECH SYNTHESIS (TTS)
+  ───────────────────────────────────────────────────────── */
+
+  function speakResponse(text) {
+    if (isMuted || !("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(stripMarkdown(text));
+      utterance.rate = 1.0;
+      utterance.pitch = 1.0;
+      utterance.lang = "en-US";
+
+      utterance.onstart = function () {
+        if (currentMode === "voice") {
+          setVoiceOrbState("speaking", "Speaking…", "Your receptionist is reading the response.");
+        }
+      };
+
+      utterance.onend = function () {
+        if (currentMode === "voice") {
+          setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
+          showVoiceControls("idle");
+        }
+      };
+
+      utterance.onerror = function () {
+        if (currentMode === "voice") {
+          setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
+          showVoiceControls("idle");
+        }
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } catch (err) {
+      console.warn("Speech synthesis error:", err);
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     SPEECH RECOGNITION
+  ───────────────────────────────────────────────────────── */
+
+  function initSpeechRecognition() {
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    if (!SpeechRecognition) {
+      setSpeechRecognitionAvailable(false);
+      if (btnStartSpeaking) btnStartSpeaking.disabled = true;
+      if (btnVoiceToggle) btnVoiceToggle.disabled = true;
+      if (btnStopListening) btnStopListening.disabled = true;
+      return null;
+    }
+
+    setSpeechRecognitionAvailable(true);
+
+    const instance = new SpeechRecognition();
+    instance.continuous = true;
+    instance.interimResults = true;
+    instance.lang = "en-US";
+
+    instance.onstart = function () {
+      isListening = true;
+      clearMicrophonePermissionWarning();
+      armVoiceListeningTimeout();
+      if (btnStartSpeaking) btnStartSpeaking.disabled = true;
+      if (voiceInterim) voiceInterim.textContent = "";
+      resetVoiceReviewForListening();
+      setTranscriptActionAvailability(false);
+      setStatus("listening", "Listening…");
+      setVoiceOrbState("listening", "Listening…", "Speak clearly. Your words will appear below.");
+      showVoiceControls("listening");
+    };
+
+    instance.onresult = function (event) {
+      let interim = "";
+      let finalTranscript = "";
+
+      for (let i = event.resultIndex; i < event.results.length; ++i) {
+        const t = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += t;
+        } else {
+          interim += t;
+        }
+      }
+
+      if (interim && voiceInterim) {
+        voiceInterim.textContent = "\u201C" + interim + "\u2026\u201D";
+        if (!voiceFinalTranscriptBuffer.trim()) {
+          updateVoiceTranscriptReview("\u201C" + interim + "\u2026\u201D");
+        }
+      }
+
+      if (finalTranscript) {
+        // Strict: populate input only, NEVER auto-send
+        voiceFinalTranscriptBuffer = (
+          voiceFinalTranscriptBuffer + " " + finalTranscript
+        ).trim();
+        if (messageInput) messageInput.value = voiceFinalTranscriptBuffer;
+        if (voiceInterim) voiceInterim.textContent = "";
+
+        if (voiceTranscriptText) voiceTranscriptText.textContent = voiceFinalTranscriptBuffer;
+        setTranscriptActionAvailability(true);
+        setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
+        showVoiceControls("transcript");
+      }
+    };
+
+    instance.onerror = function (event) {
+      isListening = false;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        manualListening = false;
+        clearVoiceTimers();
+      }
+      if (btnStartSpeaking) btnStartSpeaking.disabled = false;
+      if (btnVoiceToggle) btnVoiceToggle.disabled = false;
+      if (voiceInterim) voiceInterim.textContent = "";
+
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        showMicrophonePermissionWarning();
+        setStatus("error", "Mic Blocked");
+        setVoiceOrbState("idle", "Microphone blocked", "Allow microphone permission in your browser, or use Chat.");
+        showVoiceControls("idle");
+      } else if (event.error !== "no-speech") {
+        setStatus("ready", "Ready");
+        setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
+        showVoiceControls("idle");
+      }
+    };
+
+    instance.onend = function () {
+      isListening = false;
+      if (btnStartSpeaking) btnStartSpeaking.disabled = false;
+      if (btnVoiceToggle) btnVoiceToggle.disabled = false;
+      if (voiceInterim) voiceInterim.textContent = "";
+      if (statusText && statusText.textContent === "Listening\u2026") {
+        setStatus("ready", "Ready");
+      }
+      if (manualListening && !isSending) {
+        voiceRestartTimer = setTimeout(function () {
+          if (recognition && manualListening && !isListening && !isSending) {
+            try { recognition.start(); } catch (_) {}
+          }
+        }, 250);
+      }
+    };
+
+    return instance;
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     SEND MESSAGE
+  ───────────────────────────────────────────────────────── */
+
+  async function sendMessage(text) {
+    const trimmed = (text || "").trim();
+    if (!trimmed || isSending) return;
+
+    isSending = true;
+
+    // Stop active recognition
+    stopRecognitionFor("send");
+
+    // Switch to Chat view to show the conversation
+    if (currentMode === "voice") {
+      switchMode("chat");
+    }
+
+    appendMessage("You", trimmed);
+    if (messageInput) messageInput.value = "";
+    if (voiceTranscriptBox) voiceTranscriptBox.hidden = true;
+    if (btnSend) btnSend.disabled = true;
+    if (messageInput) messageInput.disabled = true;
+
+    setLoading(true);
+    setStatus("sending", "Sending…");
+
+    const payload = { message: trimmed };
+    if (currentThreadId) {
+      payload.thread_id = currentThreadId;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(function () { controller.abort(); }, REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(AGENT_MESSAGE_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      if (!response.ok) {
+        let detail = "Request failed.";
+        try {
+          const errData = await response.json();
+          if (errData && errData.detail) {
+            detail = typeof errData.detail === "string" ? errData.detail : JSON.stringify(errData.detail);
+          }
+        } catch (_) {}
+        throw new Error("HTTP " + response.status + ": " + detail);
+      }
+
+      const data = await response.json();
+
+      if (!data.response || !data.thread_id) {
+        throw new Error("Invalid response format from backend.");
+      }
+
+      // Persist thread ID
+      currentThreadId = data.thread_id;
+      sessionStorage.setItem(STORAGE_KEY_THREAD, data.thread_id);
+
+      appendMessage("Receptionist", data.response);
+      speakResponse(data.response);
+      setStatus("ready", "Ready");
+
+    } catch (error) {
+      clearTimeout(timeoutId);
+      console.error("Agent error:", error);
+      const msg = error.name === "AbortError"
+        ? "Request timed out after 30 seconds. Please try again."
+        : error.message;
+      appendMessage("Notice", msg);
+      setStatus("error", "Error");
+      if (currentMode === "voice") {
+        setVoiceOrbState("idle", "Request failed", "Please try again.");
+        showVoiceControls("idle");
+      }
+    } finally {
+      resetRequestState();
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     NEW CONVERSATION
+  ───────────────────────────────────────────────────────── */
+
+  function resetConversation() {
+    // Stop TTS
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    stopRecognitionFor("new-conversation");
+
+    // Clear thread
+    currentThreadId = null;
+    sessionStorage.removeItem(STORAGE_KEY_THREAD);
+
+    // Reset UI
+    if (chatTranscript) chatTranscript.textContent = "";
+    if (messageInput) messageInput.value = "";
+    resetVoiceTranscriptBuffers();
+    if (quickStartChips) quickStartChips.style.display = "flex";
+    clearMicrophonePermissionWarning();
+    setLoading(false);
+    setStatus("ready", "Ready");
+    setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
+    showVoiceControls("idle");
+
+    appendMessage("Receptionist",
+      "Hello! Welcome to Techorin's appointment assistant. How can I help? I can help you discover our services, check availability, book, cancel, or reschedule an appointment."
+    );
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     START SPEAKING ACTION
+  ───────────────────────────────────────────────────────── */
+
+  function startSpeaking() {
+    if (recognition && !isListening) {
+      manualListening = true;
+      clearVoiceTimers();
+      try { recognition.start(); } catch (e) {
+        console.warn("Recognition already started:", e);
+      }
+    }
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     INIT
+  ───────────────────────────────────────────────────────── */
+
+  recognition = initSpeechRecognition();
+  showVoiceChannel("web");
+
+  /* ─────────────────────────────────────────────────────────
+     EVENT LISTENERS — Mode Tabs
+  ───────────────────────────────────────────────────────── */
+
+  if (tabChat) tabChat.addEventListener("click", function () { switchMode("chat"); });
+  if (tabVoice) tabVoice.addEventListener("click", function () { switchMode("voice"); });
+
+  /* ─────────────────────────────────────────────────────────
+     EVENT LISTENERS — Voice Channel Selector
+  ───────────────────────────────────────────────────────── */
+
+  if (btnVoiceChannelWeb) {
+    btnVoiceChannelWeb.addEventListener("click", function () {
+      showVoiceChannel("web");
+    });
+  }
+
+  // Phone Call: future channel — no fake API, no microphone, no mutation
+  if (btnVoiceChannelPhone) {
+    btnVoiceChannelPhone.addEventListener("click", function () {
+      showVoiceChannel("phone");
+    });
+  }
+
+  if (btnPhoneUseWeb) {
+    btnPhoneUseWeb.addEventListener("click", function () {
+      showVoiceChannel("web");
+    });
+  }
+
+  if (btnPhoneUseChat) {
+    btnPhoneUseChat.addEventListener("click", function () {
+      switchMode("chat");
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     EVENT LISTENERS — Voice Controls
+  ───────────────────────────────────────────────────────── */
+
+  if (btnStartSpeaking) btnStartSpeaking.addEventListener("click", startSpeaking);
+  if (btnVoiceToggle) btnVoiceToggle.addEventListener("click", startSpeaking);
+
+  if (btnStopListening) {
+    btnStopListening.addEventListener("click", function () {
+      manualListening = false;
+      clearVoiceTimers();
+      if (recognition && isListening) {
+        try { recognition.stop(); } catch (_) {}
+      }
+      if (voiceFinalTranscriptBuffer.trim()) {
+        showVoiceControls("transcript");
+      } else {
+        showVoiceControls("idle");
+      }
+    });
+  }
+
+  if (btnSendTranscript) {
+    btnSendTranscript.addEventListener("click", function () {
+      if (messageInput && messageInput.value.trim()) {
+        sendMessage(messageInput.value);
+      }
+    });
+  }
+
+  if (btnRetryVoice) {
+    btnRetryVoice.addEventListener("click", function () {
+      if (messageInput) messageInput.value = "";
+      resetVoiceTranscriptBuffers();
+      showVoiceControls("idle");
+      setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     EVENT LISTENERS — Quick Start Chips
+  ───────────────────────────────────────────────────────── */
+
+  if (quickStartChips) {
+    quickStartChips.addEventListener("click", function (e) {
+      const chip = e.target.closest(".chip-btn");
+      if (chip && chip.dataset.message) {
+        sendMessage(chip.dataset.message);
+      }
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     EVENT LISTENERS — Chat Form
+  ───────────────────────────────────────────────────────── */
+
+  if (chatForm) {
+    chatForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (messageInput) sendMessage(messageInput.value);
+    });
+  }
+
+  if (messageInput) {
+    messageInput.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage(messageInput.value);
+      }
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     EVENT LISTENERS — Footer Controls
+  ───────────────────────────────────────────────────────── */
+
+  if (btnMute) {
+    btnMute.addEventListener("click", function () {
+      isMuted = !isMuted;
+      if (isMuted) {
+        if (window.speechSynthesis) window.speechSynthesis.cancel();
+        if (muteLabel) muteLabel.textContent = "Voice replies: Muted";
+        btnMute.classList.add("muted");
+      } else {
+        if (muteLabel) muteLabel.textContent = "Voice replies: On";
+        btnMute.classList.remove("muted");
+      }
+    });
+  }
+
+  if (btnNewChat) {
+    btnNewChat.addEventListener("click", resetConversation);
+  }
+
+})();

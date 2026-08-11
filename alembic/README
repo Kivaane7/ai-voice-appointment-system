@@ -1,0 +1,4 @@
+This directory contains versioned PostgreSQL schema migrations.
+
+Migration files must be generated from model changes, manually reviewed, and
+tested in both upgrade and downgrade directions before they are committed.

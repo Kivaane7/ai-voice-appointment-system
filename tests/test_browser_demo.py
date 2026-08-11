@@ -1,0 +1,392 @@
+"""Unit tests for the browser voice demo static mount and client security boundaries."""
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+
+
+def test_demo_index_returns_200_and_html() -> None:
+    """GET /demo/ returns the interactive demo HTML page."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+        assert "AI Appointment Receptionist" in response.text
+        assert "Start Speaking" in response.text
+        assert "New Conversation" in response.text
+
+
+def test_demo_required_ui_controls_exist() -> None:
+    """GET /demo/ contains all required interactive UI controls and element IDs."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        html = response.text
+        required_elements = [
+            'id="status-indicator"',
+            'id="status-text"',
+            'id="btn-start-speaking"',
+            'id="btn-stop-listening"',
+            'id="btn-send"',
+            'id="btn-mute"',
+            'id="btn-new-chat"',
+            'id="message-input"',
+            'id="chat-transcript"',
+            'id="banner-unsupported"',
+            'id="banner-permission"',
+            'id="loading-indicator"',
+        ]
+        for element in required_elements:
+            assert element in html, f"Missing element {element} in index.html"
+
+
+def test_demo_transcript_container_contract() -> None:
+    """The browser demo must have one dedicated scrollable transcript container."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        html = response.text
+        assert html.count('id="chat-transcript"') == 1
+        assert 'class="chat-transcript"' in html
+        assert 'role="log"' in html
+        assert 'aria-label="Conversation Transcript"' in html
+
+
+def test_demo_static_stylesheet() -> None:
+    """GET /demo/style.css returns the CSS stylesheet."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/style.css")
+        assert response.status_code == 200
+        assert "text/css" in response.headers["content-type"]
+        assert "--bg-color" in response.text
+
+
+def test_demo_static_javascript() -> None:
+    """GET /demo/app.js returns the client JavaScript file."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        assert "javascript" in response.headers["content-type"]
+        assert 'const AGENT_MESSAGE_ENDPOINT = "/agent/message";' in response.text
+        assert "SpeechRecognition" in response.text
+
+
+def test_demo_js_sessionstorage_handling() -> None:
+    """Verify app.js reads, stores, and removes thread_id via sessionStorage."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert 'sessionStorage.getItem("appointment_thread_id")' in js_text or "sessionStorage.getItem(STORAGE_KEY_THREAD)" in js_text
+        assert 'sessionStorage.setItem("appointment_thread_id"' in js_text or "sessionStorage.setItem(STORAGE_KEY_THREAD" in js_text
+        assert 'sessionStorage.removeItem("appointment_thread_id"' in js_text or "sessionStorage.removeItem(STORAGE_KEY_THREAD" in js_text
+
+
+def test_demo_js_scrolls_transcript_after_messages() -> None:
+    """Verify new messages scroll the transcript container, not the whole page."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function scrollTranscriptToLatest()" in js_text
+        assert 'chatTranscript.closest(".chat-section")' in js_text
+        assert "scrollTarget.scrollTop = scrollTarget.scrollHeight" in js_text
+        assert "window.requestAnimationFrame(function ()" in js_text
+        assert "window.setTimeout(function ()" in js_text
+        assert "window.scrollTo" not in js_text
+
+
+def test_demo_js_keeps_voice_review_visible_while_listening() -> None:
+    """Live voice transcription must stay visible during capture and review."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function resetVoiceReviewForListening()" in js_text
+        assert "Listening" in js_text
+        assert "your words will appear here for review before sending" in js_text
+        assert 'which === "listening" || which === "transcript"' in js_text
+        assert "showVoiceTranscriptReview();" in js_text
+        assert "No speech was captured. Click Start Speaking to try again." in js_text
+        assert "setTranscriptActionAvailability(false);" in js_text
+
+
+def test_demo_js_restores_chat_focus_after_request_reset() -> None:
+    """Chat sends return focus to input without stealing focus from voice flows."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function focusMessageInputIfChatReady()" in js_text
+        assert "focusMessageInputIfChatReady();" in js_text.split(
+            "function resetRequestState()"
+        )[1].split("  function clearVoiceTimers()")[0]
+        focus_block = js_text.split("function focusMessageInputIfChatReady()")[1].split(
+            "  function setStatus"
+        )[0]
+        assert 'currentMode !== "chat"' in focus_block
+        assert "isListening" in focus_block
+        assert "manualListening" in focus_block
+        assert 'currentVoiceChannel === "phone"' in focus_block
+        assert "messageInput.focus();" in focus_block
+
+
+def test_demo_js_enter_key_sends_once_through_guarded_send_path() -> None:
+    """Enter prevents the browser submit and uses the same duplicate guard."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        keydown_block = js_text.split('messageInput.addEventListener("keydown"')[1].split("});")[0]
+        submit_block = js_text.split('chatForm.addEventListener("submit"')[1].split("});")[0]
+        assert "e.preventDefault();" in keydown_block
+        assert keydown_block.count("sendMessage(") == 1
+        assert submit_block.count("sendMessage(") == 1
+        assert "if (!trimmed || isSending) return;" in js_text
+
+
+def test_demo_js_speech_recognition_does_not_auto_send() -> None:
+    """Verify speech recognition onresult populates input without auto-sending."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        # Ensure onresult populates messageInput.value and does NOT invoke sendMessage directly in onresult
+        onresult_block = js_text.split("instance.onresult = function")[1].split("};")[0]
+        assert "messageInput.value = voiceFinalTranscriptBuffer" in onresult_block
+        assert "sendMessage(" not in onresult_block
+
+
+def test_demo_js_accumulates_multi_segment_voice_transcript_without_auto_send() -> None:
+    """Final speech chunks are accumulated for user review, not sent automatically."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        onresult_block = js_text.split("instance.onresult = function")[1].split("};")[0]
+        assert "voiceFinalTranscriptBuffer" in js_text
+        assert "voiceFinalTranscriptBuffer + \" \" + finalTranscript" in onresult_block
+        assert "messageInput.value = voiceFinalTranscriptBuffer" in onresult_block
+        assert "voiceTranscriptText.textContent = voiceFinalTranscriptBuffer" in onresult_block
+        assert "sendMessage(" not in onresult_block
+
+
+def test_demo_js_voice_lifecycle_timeout_restart_and_cleanup_contracts() -> None:
+    """Web Voice has bounded manual listening and clears stale transcript state."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "const VOICE_LISTENING_TIMEOUT_MS = 45000;" in js_text
+        assert "manualListening = true;" in js_text
+        assert "manualListening = false;" in js_text
+        assert "function clearVoiceTimers()" in js_text
+        assert "function resetVoiceTranscriptBuffers()" in js_text
+        assert "function stopRecognitionFor(reason)" in js_text
+        assert "function armVoiceListeningTimeout()" in js_text
+        assert "if (manualListening && !isSending)" in js_text
+        assert 'stopRecognitionFor("send");' in js_text
+        assert 'stopRecognitionFor("new-conversation");' in js_text
+
+
+def test_demo_js_uses_text_content_for_messages() -> None:
+    """Verify app.js uses textContent for message rendering to prevent XSS."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "textDiv.textContent = text" in js_text
+        assert "senderDiv.textContent = sender" in js_text
+        assert "innerHTML" not in js_text
+
+
+def test_demo_js_abort_controller_and_duplicate_prevention() -> None:
+    """Verify app.js uses AbortController and isSending duplicate submission guard."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "new AbortController()" in js_text
+        assert "signal: controller.signal" in js_text
+        assert "isSending" in js_text
+
+
+def test_demo_ui_state_banner_rules() -> None:
+    """Verify app.js enforces mutual exclusion and clearing of alert banners."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function showUnsupportedWarning()" in js_text
+        assert "function showMicrophonePermissionWarning()" in js_text
+        assert "function clearMicrophonePermissionWarning()" in js_text
+        assert "bannerUnsupported.hidden = false;" in js_text
+        assert "bannerUnsupported.hidden = true;" in js_text
+        assert "bannerPermission.hidden = false;" in js_text
+        assert 'event.error === "not-allowed"' in js_text
+        assert 'event.error === "service-not-allowed"' in js_text
+
+
+def test_demo_permission_banner_not_shown_initially() -> None:
+    """Permission denied must not appear until the browser reports a permission error."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        html_response = client.get("/demo/")
+        js_response = client.get("/demo/app.js")
+        assert html_response.status_code == 200
+        assert js_response.status_code == 200
+        assert 'id="banner-permission" class="alert-banner alert-danger" hidden' in html_response.text
+        assert "clearMicrophonePermissionWarning();" in js_response.text
+
+
+def test_demo_permission_warning_only_for_permission_errors() -> None:
+    """Permission banner is tied to actual SpeechRecognition permission errors."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        error_handler = js_text.split("instance.onerror = function")[1].split("};")[0]
+        assert "showMicrophonePermissionWarning();" in error_handler
+        assert 'event.error === "not-allowed" || event.error === "service-not-allowed"' in error_handler
+
+
+def test_demo_successful_recognition_clears_permission_warning() -> None:
+    """Recognition start clears a stale permission-denied banner."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        onstart_block = js_text.split("instance.onstart = function")[1].split("};")[0]
+        assert "clearMicrophonePermissionWarning();" in onstart_block
+
+
+def test_demo_text_input_available_when_stt_unsupported() -> None:
+    """Unsupported STT disables speech controls while preserving text chat."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        html_response = client.get("/demo/")
+        js_response = client.get("/demo/app.js")
+        assert html_response.status_code == 200
+        assert js_response.status_code == 200
+        html = html_response.text
+        js_text = js_response.text
+        unsupported_block = js_text.split("if (!SpeechRecognition)")[1].split("return null;")[0]
+        assert "setSpeechRecognitionAvailable(false);" in unsupported_block
+        assert "btnStartSpeaking.disabled = true;" in unsupported_block
+        assert "btnStopListening.disabled = true;" in unsupported_block
+        assert 'id="message-input"' in html
+        assert 'id="btn-send"' in html
+
+
+def test_demo_ui_loading_indicator_rules() -> None:
+    """Verify app.js ensures loading indicator is hidden on init and reset in finally."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function setLoading(isLoading)" in js_text
+        assert "function resetRequestState()" in js_text
+        assert "setLoading(false);" in js_text
+        assert "setLoading(true);" in js_text
+        assert 'loadingIndicator.setAttribute("aria-hidden", String(!isLoading))' in js_text
+        assert "resetRequestState();" in js_text
+
+
+def test_demo_loading_indicator_hidden_in_initial_html() -> None:
+    """The thinking indicator starts hidden before JavaScript runs."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        assert 'id="loading-indicator" class="loading-bar" hidden aria-hidden="true"' in response.text
+
+
+def test_demo_css_preserves_useful_transcript_height_on_laptops() -> None:
+    """CSS keeps the transcript as the primary scroll container on common laptops."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/style.css")
+        assert response.status_code == 200
+        css_text = response.text
+        assert ".chat-section" in css_text
+        assert "min-height: 0;" in css_text
+        assert "overflow-y: auto;" in css_text
+        assert "@media (max-height: 820px)" in css_text
+        assert "horizontal" not in css_text.lower()
+
+
+def test_demo_route_without_trailing_slash() -> None:
+    """GET /demo redirects to /demo/ or serves index.html."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo", follow_redirects=True)
+        assert response.status_code == 200
+        assert "text/html" in response.headers["content-type"]
+
+
+def test_no_secrets_or_model_urls_in_static_files() -> None:
+    """Verify static browser files contain no API keys, db details, .env or Google model URLs."""
+
+    demo_dir = Path(__file__).resolve().parent.parent / "static" / "demo"
+    forbidden_patterns = [
+        "GOOGLE_API_KEY",
+        "DATABASE_URL",
+        "generativelanguage.googleapis.com",
+        "gemini-",
+        "postgres://",
+        "postgresql://",
+        ".env",
+    ]
+
+    for file_path in demo_dir.glob("*"):
+        if file_path.is_file():
+            content = file_path.read_text(encoding="utf-8")
+            for pattern in forbidden_patterns:
+                assert pattern not in content, (
+                    f"Forbidden pattern '{pattern}' found in static file {file_path.name}"
+                )
