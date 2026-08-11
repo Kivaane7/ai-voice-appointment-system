@@ -62,6 +62,7 @@ class CancellationConversationService:
     @staticmethod
     def _is_cancellation_intent(message: str) -> bool:
         normalized = " ".join(message.casefold().split())
+        normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
         return bool(
             re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)

@@ -156,6 +156,7 @@ _DIGIT_WORDS = {
 }
 _MULTIPLIERS = {"double": 2, "triple": 3}
 _PHONE_FILLER_WORDS = {
+    "contact",
     "my",
     "number",
     "phone",

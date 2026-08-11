@@ -63,6 +63,11 @@ class RescheduleConversationService:
     @staticmethod
     def _is_reschedule_intent(message: str) -> bool:
         normalized = " ".join(message.casefold().split())
+        normalized = re.sub(
+            r"\b(?:reschdeule|rescedule|reshedule|resheddule)\b",
+            "reschedule",
+            normalized,
+        )
         return bool(
             re.search(r"\b(reschedule|rescheduling)\b", normalized)
             or re.search(r"\bmove\b.*(?:\bappointment\b|\bapt-)", normalized)

@@ -10,7 +10,13 @@ ConfirmationDecision = Literal["CONFIRM", "REJECT", "CHANGE", "AMBIGUOUS"]
 
 _CONFIRM = {
     "confirm",
+    "confirm it",
     "yes confirm",
+    "okay confirm",
+    "oki confirm",
+    "ok confirm",
+    "yeah confirm",
+    "yes this one",
     "confirm booking",
     "book it",
     "yes book it",
@@ -43,6 +49,7 @@ _NATURAL_AFFIRMATIVES = {
     "yes please",
     "yeah",
     "yep",
+    "yes this one",
 }
 
 _NATURAL_NEGATIVES = {

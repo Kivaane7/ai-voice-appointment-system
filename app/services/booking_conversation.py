@@ -79,9 +79,11 @@ class BookingConversationService:
     @staticmethod
     def _is_booking_intent(message: str) -> bool:
         normalized = " ".join(message.casefold().strip(" .!?").split())
+        normalized = re.sub(r"\b(?:bok|boook|boking)\b", "booking", normalized)
         return bool(
             re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
-            or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
+            or re.search(r"\bbooking\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(book|schedule|booking)\b", normalized)
             or normalized in {"new booking", "start booking"}
         )
 

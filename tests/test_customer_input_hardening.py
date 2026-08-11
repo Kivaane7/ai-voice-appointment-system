@@ -15,6 +15,9 @@ from app.agent.booking import (
     SlotSelectionError,
     resolve_displayed_slot_option,
 )
+from app.agent.confirmation import decide_confirmation_with_context
+from app.agent.cancellation_confirmation import decide_cancellation_with_context
+from app.agent.rescheduling_confirmation import decide_reschedule_with_context
 from app.agent.cancellation import (
     AppointmentCandidateSelectionError,
     CancellationFlowState,
@@ -31,6 +34,9 @@ from app.services.customer_input import (
     parse_phone_field,
 )
 from app.services.agent import ConversationAgentService
+from app.services.booking_conversation import BookingConversationService
+from app.services.cancellation_conversation import CancellationConversationService
+from app.services.rescheduling_conversation import RescheduleConversationService
 
 FIXED_NOW = datetime(2026, 8, 10, 0, 0, tzinfo=timezone.utc)
 SLOT_START = datetime(2026, 8, 11, 4, 30, tzinfo=timezone.utc)
@@ -108,6 +114,57 @@ def test_conflicting_mutation_sentence_requires_one_action_choice() -> None:
 @pytest.mark.parametrize(
     "message",
     [
+        "i want to reschdeule my appointment",
+        "can you rescedule my appointment",
+        "please reshedule this booking",
+        "resheddule appointment APT-ABC1234",
+    ],
+)
+def test_reschedule_intent_accepts_conservative_typos(message) -> None:
+    assert RescheduleConversationService._is_reschedule_intent(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "i want to canel my appointment",
+        "please cancell appointment APT-ABC1234",
+        "cancelll my booking",
+    ],
+)
+def test_cancellation_intent_accepts_conservative_typos(message) -> None:
+    assert CancellationConversationService._is_cancellation_intent(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "i want to bok an appointment",
+        "please boook appointment",
+        "start boking",
+    ],
+)
+def test_booking_intent_accepts_conservative_typos(message) -> None:
+    assert BookingConversationService._is_booking_intent(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "the book is on the table",
+        "cancel culture discussion",
+        "this schedule looks busy",
+    ],
+)
+def test_intent_typos_do_not_trigger_unrelated_words(message) -> None:
+    assert not BookingConversationService._is_booking_intent(message)
+    assert not CancellationConversationService._is_cancellation_intent(message)
+    assert not RescheduleConversationService._is_reschedule_intent(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
         "I want to speak to a person",
         "front desk please",
         "can I talk to a real person?",
@@ -134,6 +191,21 @@ def test_human_handoff_is_truthful_for_demo(message) -> None:
     ],
 )
 def test_phone_field_accepts_typed_and_spoken_demo_formats(raw, expected) -> None:
+    assert parse_phone_field(raw, lk_phone_policy) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("my number is 0774588691", "+94774588691"),
+        ("my phone number is 0774588691", "+94774588691"),
+        ("phone 0774588691", "+94774588691"),
+        ("contact number 0774588691", "+94774588691"),
+        ("0774588691 is my number", "+94774588691"),
+        ("0774588691 this is my phone number", "+94774588691"),
+    ],
+)
+def test_phone_field_accepts_surrounding_phone_speech(raw, expected) -> None:
     assert parse_phone_field(raw, lk_phone_policy) == expected
 
 
@@ -186,6 +258,77 @@ def test_customer_name_field_keeps_flexible_real_names(raw) -> None:
 def test_customer_name_field_rejects_workflow_commands(raw) -> None:
     with pytest.raises(CustomerInputError):
         parse_customer_name_field(raw, lambda value: value)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "yes",
+    ],
+)
+def test_booking_natural_confirmation_variants_require_matching_pending_context(message) -> None:
+    flow = {
+        "confirmation_state": "pending_confirmation",
+        "proposal": {"proposal_id": "proposal-1"},
+    }
+    pending = {"proposal_id": "proposal-1"}
+
+    assert decide_confirmation_with_context(message, flow, pending) == "CONFIRM"
+    assert decide_confirmation_with_context(message, None, None) == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "yes confirm",
+        "confirm",
+        "confirm it",
+        "okay confirm",
+        "oki confirm",
+        "ok confirm",
+        "yeah confirm",
+        "yes this one",
+        "confirm booking",
+    ],
+)
+def test_booking_explicit_confirmation_variants_are_recognized(message) -> None:
+    flow = {
+        "confirmation_state": "pending_confirmation",
+        "proposal": {"proposal_id": "proposal-1"},
+    }
+    pending = {"proposal_id": "proposal-1"}
+
+    assert decide_confirmation_with_context(message, flow, pending) == "CONFIRM"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["yes this one", "confirm cancellation", "okay confirm", "ok confirm"],
+)
+def test_cancellation_confirmation_variants_only_work_with_matching_pending_context(message) -> None:
+    flow = {
+        "confirmation_state": "pending_confirmation",
+        "proposal": {"proposal_id": "proposal-2"},
+    }
+    pending = {"proposal_id": "proposal-2"}
+
+    assert decide_cancellation_with_context(message, flow, pending) == "CONFIRM"
+    assert decide_cancellation_with_context(message, None, None) == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["yes this one", "confirm reschedule", "okay confirm", "ok confirm"],
+)
+def test_reschedule_confirmation_variants_only_work_with_matching_pending_context(message) -> None:
+    flow = {
+        "confirmation_state": "pending_confirmation",
+        "proposal": {"proposal_id": "proposal-3", "operation_type": "RESCHEDULE"},
+    }
+    pending = {"proposal_id": "proposal-3", "operation_type": "RESCHEDULE"}
+
+    assert decide_reschedule_with_context(message, flow, pending) == "CONFIRM"
+    assert decide_reschedule_with_context(message, None, None) == "AMBIGUOUS"
 
 
 def appointment_candidate(
@@ -309,6 +452,10 @@ def test_slot_language_resolves_only_against_current_displayed_options() -> None
     assert resolve_displayed_slot_option("earliest", [first, second, third]) == first
     assert resolve_displayed_slot_option("latest", [first, second, third]) == third
     assert resolve_displayed_slot_option("first available", [first, second, third]) == first
+    assert resolve_displayed_slot_option("earliest one", [first, second, third]) == first
+    assert resolve_displayed_slot_option("earlier slot", [first, second, third]) == first
+    assert resolve_displayed_slot_option("latest one", [first, second, third]) == third
+    assert resolve_displayed_slot_option("later one", [first, second, third]) == third
     assert resolve_displayed_slot_option("the available one", [second]) == second
     assert resolve_displayed_slot_option("the 2 PM one", [first, second, third]) == second
 

@@ -696,9 +696,9 @@ def resolve_displayed_slot_option(
         raise SlotSelectionError("The slot selection was not recognized.")
     if last_requested:
         ordinal = max(option.ordinal for option in displayed_options)
-    elif re.search(r"\b(?:earliest|first available)\b", normalized):
+    elif re.search(r"\b(?:earliest|earlier|first available)\b", normalized):
         ordinal = min(option.ordinal for option in displayed_options)
-    elif re.search(r"\b(?:latest|last available)\b", normalized):
+    elif re.search(r"\b(?:latest|later|last available)\b", normalized):
         ordinal = max(option.ordinal for option in displayed_options)
     else:
         candidates = explicit_ordinals
