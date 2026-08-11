@@ -28,6 +28,7 @@ from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
 from app.services.customer_input import CustomerInputError, parse_phone_field
 from app.services.customer_input import PhonePolicy, normalize_configured_phone, normalize_public_reference
+from app.services.display_formatting import friendly_date, friendly_time_range
 
 _REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
 _PHONE_PATTERN = re.compile(
@@ -163,8 +164,7 @@ class RescheduleConversationService:
             or re.search(r"\banything available\b", normalized)
         )
 
-    @staticmethod
-    def _current_summary(state: RescheduleFlowState) -> str:
+    def _current_summary(self, state: RescheduleFlowState) -> str:
         appointment = state.verified_appointment
         if appointment is None:
             return ""
@@ -173,9 +173,8 @@ class RescheduleConversationService:
             f"Reference: {appointment.appointment_reference}\n"
             f"Service: {appointment.service_name}\n"
             f"Staff: {appointment.staff_name}\n"
-            f"Date: {appointment.starts_at.date().isoformat()}\n"
-            f"Time: {appointment.starts_at.strftime('%H:%M')} - "
-            f"{appointment.ends_at.strftime('%H:%M')}\n"
+            f"Date: {friendly_date(appointment.starts_at, timezone_name=str(self._timezone))}\n"
+            f"Time: {friendly_time_range(appointment.starts_at, appointment.ends_at, timezone_name=str(self._timezone))}\n"
             f"Location: {appointment.location_name or 'Not specified'}"
         )
 
@@ -228,7 +227,8 @@ class RescheduleConversationService:
             lines.append(
                 f"{candidate.ordinal}. {candidate.public_reference} — "
                 f"{candidate.service_name}, "
-                f"{candidate.start_time.strftime('%Y-%m-%d %H:%M')}, "
+                f"{friendly_date(candidate.start_time, timezone_name=str(self._timezone))} "
+                f"{friendly_time_range(candidate.start_time, candidate.end_time, timezone_name=str(self._timezone))}, "
                 f"{candidate.status}"
             )
         return RescheduleConversationResult(
@@ -316,7 +316,8 @@ class RescheduleConversationService:
                 location = f" at {option.location_name}" if option.location_name else ""
                 local_start = option.start_time.astimezone(self._timezone)
                 lines.append(
-                    f"{option.ordinal}. {local_start.strftime('%Y-%m-%d %I:%M %p').lstrip('0')} - "
+                    f"{option.ordinal}. {friendly_date(local_start)} at "
+                    f"{friendly_time_range(option.start_time, option.end_time, timezone_name=str(self._timezone))} - "
                     f"{option.staff_name}{location}"
                 )
             lines.append("Reply with first, second, third, earliest, latest, or the option number.")
@@ -373,7 +374,7 @@ class RescheduleConversationService:
                             heading=(
                                 prefix
                                 + f"There are no matching {state.time_preference} slots for "
-                                f"{source.service_name} on {state.requested_date.isoformat()}.\n"
+                                f"{source.service_name} on {friendly_date(state.requested_date)}.\n"
                                 "The available replacement times on that date are:"
                             ),
                         ),
@@ -383,7 +384,7 @@ class RescheduleConversationService:
             return RescheduleConversationResult(
                 prefix
                 + f"There are no matching {state.time_preference} slots for "
-                f"{source.service_name} on {state.requested_date.isoformat()}. "
+                f"{source.service_name} on {friendly_date(state.requested_date)}. "
                 "Please choose another date or time preference.",
                 updated,
             )

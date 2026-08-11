@@ -4,6 +4,7 @@ import re
 from typing import Literal
 
 from app.agent.rescheduling import RescheduleProposal
+from app.services.display_formatting import friendly_date, friendly_time_range
 
 RescheduleDecision = Literal["CONFIRM", "REJECT", "AMBIGUOUS"]
 
@@ -11,6 +12,9 @@ _CONFIRM = {
     "yes",
     "yes please",
     "confirm reschedule",
+    "yes confirm",
+    "confirm",
+    "please confirm",
     "reschedule it",
     "proceed",
 }
@@ -66,16 +70,14 @@ def reschedule_confirmation_summary(proposal: RescheduleProposal) -> str:
         f"Reference: {source.appointment_reference}\n"
         f"Service: {source.service_name}\n"
         f"Staff: {source.staff_name}\n"
-        f"Date: {source.starts_at.date().isoformat()}\n"
-        f"Time: {source.starts_at.strftime('%H:%M')} - "
-        f"{source.ends_at.strftime('%H:%M')}\n"
+        f"Date: {friendly_date(source.starts_at)}\n"
+        f"Time: {friendly_time_range(source.starts_at, source.ends_at)}\n"
         f"Location: {source.location_name or 'Not specified'}\n"
         "Proposed new appointment:\n"
         f"Service: {target.service_name}\n"
         f"Staff: {target.staff_name}\n"
-        f"Date: {target.start_time.date().isoformat()}\n"
-        f"Time: {target.start_time.strftime('%H:%M')} - "
-        f"{target.end_time.strftime('%H:%M')}\n"
+        f"Date: {friendly_date(target.start_time)}\n"
+        f"Time: {friendly_time_range(target.start_time, target.end_time)}\n"
         f"Location: {target.location_name or 'Not specified'}\n"
         "Would you like me to reschedule this appointment?"
     )

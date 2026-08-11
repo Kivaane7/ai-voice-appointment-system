@@ -4,6 +4,7 @@ import re
 from typing import Literal
 
 from app.agent.cancellation import CancellationProposal
+from app.services.display_formatting import friendly_date, friendly_time_range
 
 CancellationDecision = Literal["CONFIRM", "REJECT", "AMBIGUOUS"]
 
@@ -11,6 +12,9 @@ _CONFIRM = {
     "yes",
     "yes please",
     "yes this one",
+    "yes confirm",
+    "confirm",
+    "please confirm",
     "confirm cancellation",
     "cancel it",
     "proceed",
@@ -57,9 +61,8 @@ def cancellation_confirmation_summary(proposal: CancellationProposal) -> str:
         f"Reference: {appointment.appointment_reference}\n"
         f"Service: {appointment.service_name}\n"
         f"Staff: {appointment.staff_name}\n"
-        f"Date: {appointment.starts_at.date().isoformat()}\n"
-        f"Time: {appointment.starts_at.strftime('%H:%M')} - "
-        f"{appointment.ends_at.strftime('%H:%M')}\n"
+        f"Date: {friendly_date(appointment.starts_at)}\n"
+        f"Time: {friendly_time_range(appointment.starts_at, appointment.ends_at)}\n"
         f"Location: {location}\n"
         "Would you like me to cancel this appointment?"
     )

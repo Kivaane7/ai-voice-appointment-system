@@ -1283,3 +1283,134 @@ def test_booking_single_field_customer_details_ask_only_missing_field() -> None:
                     delete(Organisation).where(Organisation.id == organisation_id)
                 )
         engine.dispose()
+
+
+@pytest.mark.integration
+def test_new_booking_service_number_is_consumed_once_and_slots_start_at_one() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            services = service.respond("new booking", session=session)
+            service_choice = service.respond(
+                "3",
+                session=session,
+                thread_id=services.thread_id,
+            )
+            date_choice = service.respond(
+                "tomorrow",
+                session=session,
+                thread_id=services.thread_id,
+            )
+            slots = service.respond(
+                "afternoon",
+                session=session,
+                thread_id=services.thread_id,
+            )
+            slot_choice = service.respond(
+                "slot 3",
+                session=session,
+                thread_id=services.thread_id,
+            )
+
+        assert "1. Document Review" in services.response
+        assert "3. Initial Consultation" in services.response
+        assert service_choice.response == (
+            "What date would you prefer for Initial Consultation?"
+        )
+        assert service_choice.response != "Which service would you like to book?"
+        assert date_choice.response == (
+            "Do you prefer morning, afternoon, evening, or any available time?"
+        )
+        slot_lines = [
+            line
+            for line in slots.response.splitlines()
+            if line[:1].isdigit() and ". " in line
+        ]
+        assert slot_lines[0].startswith("1. ")
+        assert slot_lines[1].startswith("2. ")
+        assert slot_lines[2].startswith("3. ")
+
+        snapshot = graph.get_state({"configurable": {"thread_id": services.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        expected_third = flow.displayed_options[2]
+        assert slot_choice.response == "What name should I use for this appointment?"
+        selected_snapshot = graph.get_state(
+            {"configurable": {"thread_id": services.thread_id}}
+        )
+        selected_flow = BookingFlowState.model_validate(
+            selected_snapshot.values["booking_flow"]
+        )
+        assert selected_flow.selected_slot is not None
+        assert selected_flow.selected_slot.displayed_option_fingerprint == (
+            expected_third.fingerprint
+        )
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_slot_out_of_range_does_not_select_hidden_availability() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            turn = service.respond(
+                "I want Initial Consultation tomorrow afternoon",
+                session=session,
+            )
+            bad_choice = service.respond(
+                "slot 11",
+                session=session,
+                thread_id=turn.thread_id,
+            )
+
+        assert "available appointment times" in turn.response
+        assert "Please choose one of the displayed options" in bad_choice.response
+        snapshot = graph.get_state({"configurable": {"thread_id": turn.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert len(flow.displayed_options) <= 5
+        assert flow.selected_slot is None
+        assert flow.proposal is None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()

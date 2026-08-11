@@ -25,6 +25,7 @@ from app.services.customer_input import (
     normalize_public_reference,
     parse_phone_field,
 )
+from app.services.display_formatting import friendly_date, friendly_time_range
 
 _REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
 _PHONE_PATTERN = re.compile(
@@ -58,7 +59,10 @@ class CancellationConversationService:
         return bool(
             re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
+            or re.search(r"\b(cancel|cancellation)\b.*\bbooking\b", normalized)
+            or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
             or re.search(r"\bcancel\b\s+apt-", normalized)
+            or normalized == "cancel appointment"
         )
 
     @staticmethod
@@ -118,9 +122,8 @@ class CancellationConversationService:
             f"Reference: {appointment.appointment_reference}\n"
             f"Service: {appointment.service_name}\n"
             f"Staff: {appointment.staff_name}\n"
-            f"Date: {appointment.starts_at.date().isoformat()}\n"
-            f"Time: {appointment.starts_at.strftime('%H:%M')} - "
-            f"{appointment.ends_at.strftime('%H:%M')}\n"
+            f"Date: {friendly_date(appointment.starts_at)}\n"
+            f"Time: {friendly_time_range(appointment.starts_at, appointment.ends_at)}\n"
             f"Status: {appointment.status}"
         )
 
@@ -173,7 +176,8 @@ class CancellationConversationService:
             lines.append(
                 f"{candidate.ordinal}. {candidate.public_reference} — "
                 f"{candidate.service_name}, "
-                f"{candidate.start_time.strftime('%Y-%m-%d %H:%M')}, "
+                f"{friendly_date(candidate.start_time)} "
+                f"{friendly_time_range(candidate.start_time, candidate.end_time)}, "
                 f"{candidate.status}"
             )
         return CancellationConversationResult(

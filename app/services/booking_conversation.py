@@ -79,6 +79,7 @@ class BookingConversationService:
         return bool(
             re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
+            or normalized in {"new booking", "start booking"}
         )
 
     @staticmethod
@@ -192,17 +193,7 @@ class BookingConversationService:
 
     @staticmethod
     def _unsupported_lifecycle_response(message: str) -> str | None:
-        normalized = message.casefold()
-        if re.search(r"\b(cancel|cancellation)\b", normalized):
-            return (
-                "Appointment cancellation is not enabled yet. I can help you "
-                "with services, staff, availability, or a new booking."
-            )
-        if re.search(r"\b(reschedule|rescheduling|move my appointment)\b", normalized):
-            return (
-                "Appointment rescheduling is not enabled yet. I can help you "
-                "with services, staff, availability, or a new booking."
-            )
+        del message
         return None
 
     def _parse_date(self, message: str) -> date | None:
@@ -845,6 +836,11 @@ class BookingConversationService:
                 and facts.date is None
                 and facts.time_preference is None
             ):
+                if "booking" in user_message.casefold():
+                    return self._display_service_catalog(
+                        catalog,
+                        state.model_copy(update={"active": True}, deep=True),
+                    )
                 return BookingConversationResult(
                     "Which service would you like to book?",
                     state.model_copy(update={"active": True}, deep=True),

@@ -353,6 +353,9 @@ def test_reschedule_proposal_is_checkpoint_safe_and_exact_target_identity(
     ("value", "expected"),
     [
         ("yes", "CONFIRM"),
+        ("yes confirm", "CONFIRM"),
+        ("confirm", "CONFIRM"),
+        ("please confirm", "CONFIRM"),
         ("yes please", "CONFIRM"),
         ("confirm reschedule", "CONFIRM"),
         ("reschedule it", "CONFIRM"),
@@ -800,6 +803,60 @@ def test_hitl_keeps_db_unchanged_until_yes_and_duplicate_yes_is_safe(
     assert graph.get_state(
         {"configurable": {"thread_id": turns["intent"].thread_id}}
     ).next == ()
+
+
+def test_reschedule_pending_summary_uses_customer_friendly_date_and_time(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    _, service = runtime(settings, factory)
+    turns = complete_pending(service, factory)
+
+    assert "Please confirm this appointment reschedule" in turns["pending"].response
+    assert "Date: Tuesday, 11 August 2026" in turns["pending"].response
+    assert "Time: 9:00 AM - 10:00 AM" in turns["pending"].response
+    assert "2026-08-11" not in turns["pending"].response
+    assert "09:00" not in turns["pending"].response
+
+
+@pytest.mark.parametrize(
+    "confirmation",
+    ["yes", "yes confirm", "confirm", "please confirm", "confirm reschedule"],
+)
+def test_reschedule_confirmation_variants_work_only_after_pending_proposal(
+    reschedule_database,
+    confirmation,
+) -> None:
+    settings, _, factory = reschedule_database
+    _, service = runtime(settings, factory)
+    turns = complete_pending(service, factory)
+
+    with factory() as session:
+        result = service.respond(
+            confirmation,
+            session=session,
+            thread_id=turns["intent"].thread_id,
+        )
+
+    assert "Your appointment has been rescheduled." in result.response
+    assert "Date: Tuesday, 11 August 2026" in result.response
+    assert "Time: 9:00 AM - 10:00 AM" in result.response
+
+
+def test_yes_confirm_does_not_reschedule_without_pending_context(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    _, service = runtime(settings, factory)
+
+    with factory() as session:
+        result = service.respond("yes confirm", session=session)
+        operation_count = session.scalar(
+            select(func.count()).select_from(AppointmentOperation)
+        )
+
+    assert "Your appointment has been rescheduled." not in result.response
+    assert operation_count == 0
 
 
 def test_stale_slot_resume_clears_proposal_and_refreshes_options(

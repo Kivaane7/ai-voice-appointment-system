@@ -36,6 +36,7 @@ from app.agent.confirmation import (
 from app.agent.prompts import build_receptionist_system_prompt
 from app.services.booking import BookingResult
 from app.services.cancellation import CancellationResult
+from app.services.display_formatting import friendly_date, friendly_time_range
 from app.services.rescheduling import RescheduleResult
 
 INTRODUCTION = "Hello! I'm the AI appointment assistant."
@@ -444,9 +445,15 @@ def build_conversation_graph(
         for option in options:
             ordinal = getattr(option, "ordinal", "")
             starts_at = getattr(option, "start_time", None)
+            ends_at = getattr(option, "end_time", None)
             staff_name = getattr(option, "staff_name", "")
             location_name = getattr(option, "location_name", None)
-            time_text = starts_at.strftime("%H:%M") if starts_at else ""
+            time_text = (
+                f"{friendly_date(starts_at, timezone_name=business_timezone)} at "
+                f"{friendly_time_range(starts_at, ends_at, timezone_name=business_timezone)}"
+                if starts_at and ends_at
+                else ""
+            )
             location = f" at {location_name}" if location_name else ""
             lines.append(f"{ordinal}. {time_text} - {staff_name}{location}")
         lines.append("Reply with first, second, third, or the option number.")
@@ -465,8 +472,20 @@ def build_conversation_graph(
             result = reschedule_executor.execute(proposal)
         succeeded = result.status in {"SUCCESS", "ALREADY_EXECUTED"}
         if succeeded:
-            date_text = result.starts_at.date().isoformat() if result.starts_at else ""
-            time_text = result.starts_at.strftime("%H:%M") if result.starts_at else ""
+            date_text = (
+                friendly_date(result.starts_at, timezone_name=business_timezone)
+                if result.starts_at
+                else ""
+            )
+            time_text = (
+                friendly_time_range(
+                    result.starts_at,
+                    result.ends_at,
+                    timezone_name=business_timezone,
+                )
+                if result.starts_at and result.ends_at
+                else ""
+            )
             location = result.location_name or "Not specified"
             response = (
                 "Your appointment has been rescheduled. "
@@ -738,10 +757,25 @@ def build_conversation_graph(
             "SLOT_CONFLICT": "booking_slot_conflict",
         }.get(result.status, "booking_execution_failed")
         if result.status in {"SUCCESS", "ALREADY_EXECUTED"}:
-            response = (
-                "Your appointment has been confirmed. "
-                f"Reference: {result.appointment_reference}."
-            )
+            if result.starts_at and result.ends_at:
+                response_lines = [
+                    "Your appointment has been confirmed.",
+                    f"Reference: {result.appointment_reference}",
+                ]
+                response_lines.extend(
+                    [
+                        "Date: "
+                        f"{friendly_date(result.starts_at, timezone_name=business_timezone)}",
+                        "Time: "
+                        f"{friendly_time_range(result.starts_at, result.ends_at, timezone_name=business_timezone)}",
+                    ]
+                )
+                response = "\n".join(response_lines)
+            else:
+                response = (
+                    "Your appointment has been confirmed. "
+                    f"Reference: {result.appointment_reference}."
+                )
             booking_flow = BookingFlowState.new_conversation().model_dump(
                 mode="json"
             )

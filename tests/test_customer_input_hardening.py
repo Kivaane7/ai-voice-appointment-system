@@ -224,7 +224,12 @@ def test_graph_records_completed_booking_for_safe_followup() -> None:
     state = graph.get_state(config).values
 
     assert executor.calls == 1
-    assert output["response"] == "Your appointment has been confirmed. Reference: APT-HARDENED-BOOK."
+    assert output["response"] == (
+        "Your appointment has been confirmed.\n"
+        "Reference: APT-HARDENED-BOOK\n"
+        "Date: Tuesday, 11 August 2026\n"
+        "Time: 10:00 AM - 11:00 AM"
+    )
     assert state["last_operation_result"]["operation_type"] == "BOOK"
     assert state["pending_booking_proposal"] is None
 

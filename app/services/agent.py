@@ -3,6 +3,7 @@
 import logging
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 from uuid import uuid4
 
@@ -23,6 +24,7 @@ from app.agent.rescheduling import RescheduleFlowState
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation_conversation import CancellationConversationService
+from app.services.display_formatting import friendly_date, friendly_time
 from app.services.rescheduling_conversation import RescheduleConversationService
 
 logger = logging.getLogger(__name__)
@@ -128,7 +130,13 @@ class ConversationAgentService:
     @staticmethod
     def _explicit_operation_intent(message: str) -> str | None:
         normalized = " ".join(message.casefold().split())
-        if re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized):
+        if (
+            re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
+            or re.search(r"\b(cancel|cancellation)\b.*\bbooking\b", normalized)
+            or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
+            or normalized == "cancel appointment"
+        ):
             return "CANCEL"
         if re.search(r"\b(reschedule|rescheduling)\b", normalized) or re.search(
             r"\bmove\b.*\bappointment\b", normalized
@@ -168,7 +176,17 @@ class ConversationAgentService:
         ):
             reference = last_result.get("replacement_reference")
             starts_at = last_result.get("starts_at")
-            schedule = f" New time: {starts_at}." if starts_at else ""
+            schedule = ""
+            if isinstance(starts_at, str):
+                try:
+                    parsed_start = datetime.fromisoformat(starts_at)
+                except ValueError:
+                    schedule = f" New time: {starts_at}."
+                else:
+                    schedule = (
+                        " New time: "
+                        f"{friendly_date(parsed_start)} at {friendly_time(parsed_start)}."
+                    )
             return (
                 "Yes. Your appointment was rescheduled. "
                 f"New reference: {reference}.{schedule}"

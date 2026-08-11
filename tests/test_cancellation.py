@@ -32,6 +32,8 @@ from app.db.models.tenancy import Organisation
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.agent import ConversationAgentService
+from app.services.booking import BookingExecutionService
+from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation import (
     CancellationExecutionService,
     CancellationVerificationService,
@@ -154,6 +156,62 @@ def cancellation_runtime(settings, factory, checkpointer=None):
         ),
     )
     return graph, service
+
+
+def appointment_management_runtime(settings, factory, checkpointer=None):
+    graph = build_conversation_graph(
+        FallbackModel(),
+        checkpointer or InMemorySaver(),
+        business_timezone=settings.demo_business_timezone,
+        booking_executor=BookingExecutionService(
+            factory,
+            now_factory=lambda: FIXED_NOW,
+        ),
+        cancellation_executor=CancellationExecutionService(
+            factory,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    service = ConversationAgentService(
+        graph=graph,
+        provider="test",
+        model_name="deterministic",
+        booking_conversation=BookingConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            business_timezone=settings.demo_business_timezone,
+            now_factory=lambda: FIXED_NOW,
+        ),
+        cancellation_conversation=CancellationConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    return graph, service
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I want to cancel my appointment",
+        "cancel my appointment",
+        "cancel appointment",
+        "I need to cancel",
+        "cancel booking",
+    ],
+)
+def test_supported_cancellation_intents_route_to_controlled_flow(
+    cancellation_database,
+    message,
+) -> None:
+    settings, factory = cancellation_database
+    _, service = appointment_management_runtime(settings, factory)
+    with factory() as session:
+        result = service.respond(message, session=session)
+
+    assert result.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
+    assert "not enabled yet" not in result.response
 
 
 def test_cancellation_proposal_is_checkpoint_safe_and_context_bound(

@@ -4,6 +4,7 @@ import re
 from typing import Literal
 
 from app.agent.booking import BookingProposal
+from app.services.display_formatting import friendly_date, friendly_time_range
 
 ConfirmationDecision = Literal["CONFIRM", "REJECT", "CHANGE", "AMBIGUOUS"]
 
@@ -128,11 +129,8 @@ def booking_confirmation_summary(proposal: BookingProposal) -> str:
         else "Not provided"
     )
     location = slot.location_name or "Not specified"
-    date_text = slot.start_time.strftime("%A, %d %B %Y").replace(" 0", " ")
-    time_text = (
-        f"{slot.start_time.strftime('%I:%M %p').lstrip('0')} - "
-        f"{slot.end_time.strftime('%I:%M %p').lstrip('0')}"
-    )
+    date_text = friendly_date(slot.start_time)
+    time_text = friendly_time_range(slot.start_time, slot.end_time)
     return (
         "Please confirm these booking details:\n"
         f"Service: {slot.service_name}\n"
