@@ -1,6 +1,7 @@
 """Conversation-aware agent orchestration and persistence."""
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Protocol
 from uuid import uuid4
@@ -16,6 +17,9 @@ from app.agent.confirmation import (
 from app.agent.cancellation_confirmation import decide_cancellation_with_context
 from app.agent.rescheduling_confirmation import decide_reschedule_with_context
 from app.agent.graph import HistoryMessage
+from app.agent.booking import BookingFlowState
+from app.agent.cancellation import CancellationFlowState
+from app.agent.rescheduling import RescheduleFlowState
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation_conversation import CancellationConversationService
@@ -121,6 +125,78 @@ class ConversationAgentService:
             if message.role in {"user", "assistant"}
         ]
 
+    @staticmethod
+    def _explicit_operation_intent(message: str) -> str | None:
+        normalized = " ".join(message.casefold().split())
+        if re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized):
+            return "CANCEL"
+        if re.search(r"\b(reschedule|rescheduling)\b", normalized) or re.search(
+            r"\bmove\b.*\bappointment\b", normalized
+        ):
+            return "RESCHEDULE"
+        if (
+            re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
+        ):
+            return "BOOK"
+        return None
+
+    @staticmethod
+    def _completed_followup_response(
+        message: str,
+        last_result: object,
+    ) -> str | None:
+        if not isinstance(last_result, dict):
+            return None
+        operation = last_result.get("operation_type")
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if operation == "BOOK" and re.search(
+            r"\b(did you book|is it booked|was my appointment created)\b",
+            normalized,
+        ):
+            reference = last_result.get("appointment_reference")
+            return f"Yes. Your appointment is confirmed. Reference: {reference}."
+        if operation == "CANCEL" and re.search(
+            r"\b(is it cancelled|did you cancel|cancelled now|what happened to it)\b",
+            normalized,
+        ):
+            reference = last_result.get("appointment_reference")
+            return f"Yes. Appointment {reference} is cancelled."
+        if operation == "RESCHEDULE" and re.search(
+            r"\b(did you reschedule|did it move|new appointment confirmed)\b",
+            normalized,
+        ):
+            reference = last_result.get("replacement_reference")
+            starts_at = last_result.get("starts_at")
+            schedule = f" New time: {starts_at}." if starts_at else ""
+            return (
+                "Yes. Your appointment was rescheduled. "
+                f"New reference: {reference}.{schedule}"
+            )
+        return None
+
+    @staticmethod
+    def _empty_mutation_state(intent: str) -> dict[str, object]:
+        updates: dict[str, object] = {
+            "pending_booking_proposal": None,
+            "pending_cancellation_proposal": None,
+            "pending_reschedule_proposal": None,
+        }
+        if intent != "BOOK":
+            updates["booking_flow"] = BookingFlowState.new_conversation().model_dump(
+                mode="json"
+            )
+            updates["booking_discovery"] = None
+        if intent != "CANCEL":
+            updates["cancellation_flow"] = (
+                CancellationFlowState.new_conversation().model_dump(mode="json")
+            )
+        if intent != "RESCHEDULE":
+            updates["reschedule_flow"] = (
+                RescheduleFlowState.new_conversation().model_dump(mode="json")
+            )
+        return updates
+
     def respond(
         self,
         user_message: str,
@@ -179,6 +255,54 @@ class ConversationAgentService:
             pending_reschedule = snapshot_values.get(
                 "pending_reschedule_proposal"
             )
+            switch_intent = self._explicit_operation_intent(user_message)
+            active_interrupt_intent = (
+                "RESCHEDULE"
+                if has_pending_interrupt and pending_reschedule is not None
+                else "CANCEL"
+                if has_pending_interrupt and pending_cancellation is not None
+                else "BOOK"
+                if has_pending_interrupt and pending_proposal is not None
+                else None
+            )
+            if (
+                has_pending_interrupt
+                and switch_intent is not None
+                and active_interrupt_intent is not None
+                and switch_intent != active_interrupt_intent
+            ):
+                proposal = (
+                    pending_reschedule
+                    if active_interrupt_intent == "RESCHEDULE"
+                    else pending_cancellation
+                    if active_interrupt_intent == "CANCEL"
+                    else pending_proposal
+                )
+                proposal_id = (
+                    proposal.get("proposal_id") if isinstance(proposal, dict) else None
+                )
+                self._graph.invoke(
+                    Command(
+                        resume={
+                            "decision": "REJECT",
+                            "proposal_id": proposal_id,
+                        }
+                    ),
+                    config=graph_config,
+                )
+                snapshot = get_state(graph_config) if callable(get_state) else None
+                snapshot_values = getattr(snapshot, "values", {}) or {}
+                snapshot_tasks = getattr(snapshot, "tasks", ()) or ()
+                has_pending_interrupt = any(
+                    getattr(task, "interrupts", ()) for task in snapshot_tasks
+                )
+                pending_proposal = snapshot_values.get("pending_booking_proposal")
+                pending_cancellation = snapshot_values.get(
+                    "pending_cancellation_proposal"
+                )
+                pending_reschedule = snapshot_values.get(
+                    "pending_reschedule_proposal"
+                )
             if has_pending_interrupt and pending_reschedule is not None:
                 event.event_type = "reschedule_confirmation_resume"
                 event.node_name = "await_reschedule_confirmation"
@@ -284,12 +408,30 @@ class ConversationAgentService:
                         config=graph_config,
                     )
             else:
+                followup_response = self._completed_followup_response(
+                    user_message,
+                    snapshot_values.get("last_operation_result"),
+                )
                 graph_input: dict[str, object] = {
                     "history": history,
                     "user_message": user_message,
                     "include_introduction": include_introduction,
                 }
-                reschedule_turn = (
+                if followup_response is not None:
+                    graph_input.update(
+                        {
+                            "application_response": followup_response,
+                            "booking_events": [],
+                            "cancellation_events": [],
+                            "reschedule_events": [],
+                        }
+                    )
+                    graph_output = self._graph.invoke(
+                        graph_input,
+                        config=graph_config,
+                    )
+                else:
+                    reschedule_turn = (
                     self._reschedule_conversation.process(
                         session=session,
                         thread_id=str(conversation.thread_id),
@@ -298,98 +440,103 @@ class ConversationAgentService:
                     )
                     if self._reschedule_conversation is not None
                     else None
-                )
-                cancellation_turn = (
-                    self._cancellation_conversation.process(
-                        session=session,
-                        thread_id=str(conversation.thread_id),
-                        user_message=user_message,
-                        current_state=snapshot_values.get("cancellation_flow"),
                     )
-                    if self._cancellation_conversation is not None
-                    and reschedule_turn is None
-                    else None
-                )
-                booking_turn = (
-                    self._booking_conversation.process(
-                        session=session,
-                        thread_id=str(conversation.thread_id),
-                        user_message=user_message,
-                        current_state=snapshot_values.get("booking_flow"),
-                        discovery_state=snapshot_values.get(
-                            "booking_discovery"
-                        ),
+                    cancellation_turn = (
+                        self._cancellation_conversation.process(
+                            session=session,
+                            thread_id=str(conversation.thread_id),
+                            user_message=user_message,
+                            current_state=snapshot_values.get("cancellation_flow"),
+                        )
+                        if self._cancellation_conversation is not None
+                        and reschedule_turn is None
+                        else None
                     )
-                    if self._booking_conversation is not None
-                    and cancellation_turn is None
-                    and reschedule_turn is None
-                    else None
-                )
-                if reschedule_turn is not None:
-                    graph_input.update(
-                        {
-                            "reschedule_flow": (
-                                reschedule_turn.reschedule_flow.model_dump(
+                    booking_turn = (
+                        self._booking_conversation.process(
+                            session=session,
+                            thread_id=str(conversation.thread_id),
+                            user_message=user_message,
+                            current_state=snapshot_values.get("booking_flow"),
+                            discovery_state=snapshot_values.get(
+                                "booking_discovery"
+                            ),
+                        )
+                        if self._booking_conversation is not None
+                        and cancellation_turn is None
+                        and reschedule_turn is None
+                        else None
+                    )
+                    if reschedule_turn is not None:
+                        graph_input.update(
+                            self._empty_mutation_state("RESCHEDULE")
+                        )
+                        graph_input.update(
+                            {
+                                "reschedule_flow": (
+                                    reschedule_turn.reschedule_flow.model_dump(
+                                        mode="json"
+                                    )
+                                ),
+                                "application_response": reschedule_turn.response,
+                                "pending_reschedule_proposal": (
+                                    reschedule_turn.pending_proposal.model_dump(
+                                        mode="json"
+                                    )
+                                    if reschedule_turn.pending_proposal is not None
+                                    else None
+                                ),
+                            }
+                        )
+                    elif cancellation_turn is not None:
+                        graph_input.update(self._empty_mutation_state("CANCEL"))
+                        graph_input.update(
+                            {
+                                "cancellation_flow": (
+                                    cancellation_turn.cancellation_flow.model_dump(
+                                        mode="json"
+                                    )
+                                ),
+                                "application_response": cancellation_turn.response,
+                                "pending_cancellation_proposal": (
+                                    cancellation_turn.pending_proposal.model_dump(
+                                        mode="json"
+                                    )
+                                    if cancellation_turn.pending_proposal is not None
+                                    else None
+                                ),
+                            }
+                        )
+                    elif booking_turn is not None:
+                        graph_input.update(self._empty_mutation_state("BOOK"))
+                        graph_input.update(
+                            {
+                                "booking_flow": booking_turn.booking_flow.model_dump(
                                     mode="json"
-                                )
-                            ),
-                            "application_response": reschedule_turn.response,
-                            "pending_reschedule_proposal": (
-                                reschedule_turn.pending_proposal.model_dump(
-                                    mode="json"
-                                )
-                                if reschedule_turn.pending_proposal is not None
-                                else None
-                            ),
-                        }
+                                ),
+                                "application_response": booking_turn.response,
+                                "pending_booking_proposal": (
+                                    booking_turn.pending_proposal.model_dump(mode="json")
+                                    if booking_turn.pending_proposal is not None
+                                    else None
+                                ),
+                            }
+                        )
+                        if booking_turn.booking_flow.active:
+                            graph_input["booking_discovery"] = None
+                    if getattr(self._graph, "_receptionist_tools_enabled", False):
+                        graph_input.update(
+                            {
+                                "working_messages": [],
+                                "pending_tool_calls": [],
+                                "tool_rounds": 0,
+                                "tool_events": [],
+                            }
+                        )
+                    graph_output = self._graph.invoke(
+                        graph_input,
+                        config=graph_config,
                     )
-                elif cancellation_turn is not None:
-                    graph_input.update(
-                        {
-                            "cancellation_flow": (
-                                cancellation_turn.cancellation_flow.model_dump(
-                                    mode="json"
-                                )
-                            ),
-                            "application_response": cancellation_turn.response,
-                            "pending_cancellation_proposal": (
-                                cancellation_turn.pending_proposal.model_dump(
-                                    mode="json"
-                                )
-                                if cancellation_turn.pending_proposal is not None
-                                else None
-                            ),
-                        }
-                    )
-                elif booking_turn is not None:
-                    graph_input.update(
-                        {
-                            "booking_flow": booking_turn.booking_flow.model_dump(
-                                mode="json"
-                            ),
-                            "application_response": booking_turn.response,
-                            "pending_booking_proposal": (
-                                booking_turn.pending_proposal.model_dump(mode="json")
-                                if booking_turn.pending_proposal is not None
-                                else None
-                            ),
-                        }
-                    )
-                    if booking_turn.booking_flow.active:
-                        graph_input["booking_discovery"] = None
-                if getattr(self._graph, "_receptionist_tools_enabled", False):
-                    graph_input.update(
-                        {
-                            "working_messages": [],
-                            "pending_tool_calls": [],
-                            "tool_rounds": 0,
-                            "tool_events": [],
-                        }
-                    )
-                graph_output = self._graph.invoke(
-                    graph_input,
-                    config=graph_config,
-                )
             response = str(graph_output.get("response", "")).strip()
             if not response:
                 raise AgentExecutionError("The agent graph returned no response.")

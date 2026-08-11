@@ -1,0 +1,158 @@
+"""Deterministic customer-field parsing for appointment conversations."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+
+class CustomerInputError(ValueError):
+    """Raised when customer-supplied field text is unsafe or invalid."""
+
+
+_DIGIT_WORDS = {
+    "zero": "0",
+    "oh": "0",
+    "o": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+}
+_MULTIPLIERS = {"double": 2, "triple": 3}
+_PHONE_FILLER_WORDS = {
+    "my",
+    "number",
+    "phone",
+    "is",
+    "it",
+    "its",
+    "it's",
+    "please",
+    "use",
+    "this",
+    "the",
+}
+
+
+def _normalized_words(value: str) -> list[str]:
+    return re.findall(r"[a-z']+|\d+", value.casefold())
+
+
+def spoken_phone_to_digits(value: str) -> str:
+    """Convert a simple spoken phone number into digits.
+
+    Only phone-specific digit vocabulary is accepted. Any unrelated word makes
+    the parse fail so this cannot quietly reinterpret normal conversation as a
+    phone number.
+    """
+
+    digits: list[str] = []
+    pending_multiplier: int | None = None
+    saw_phone_token = False
+    for word in _normalized_words(value):
+        if word.isdigit():
+            digits.append(word)
+            saw_phone_token = True
+            pending_multiplier = None
+            continue
+        if word in _PHONE_FILLER_WORDS:
+            continue
+        if word in _MULTIPLIERS:
+            if pending_multiplier is not None:
+                raise CustomerInputError("Malformed spoken phone multiplier.")
+            pending_multiplier = _MULTIPLIERS[word]
+            saw_phone_token = True
+            continue
+        digit = _DIGIT_WORDS.get(word)
+        if digit is None:
+            raise CustomerInputError("Unsupported spoken phone word.")
+        digits.extend([digit] * (pending_multiplier or 1))
+        pending_multiplier = None
+        saw_phone_token = True
+
+    if pending_multiplier is not None:
+        raise CustomerInputError("Unfinished spoken phone multiplier.")
+    result = "".join(digits)
+    if not saw_phone_token or not result:
+        raise CustomerInputError("No spoken phone digits found.")
+    return result
+
+
+def parse_phone_field(
+    value: str,
+    normalize: Callable[[str], str],
+) -> str:
+    """Parse typed or simple spoken phone text through the configured policy."""
+
+    try:
+        return normalize(value)
+    except ValueError as typed_error:
+        if not re.search(r"[A-Za-z]", value):
+            raise CustomerInputError(str(typed_error)) from typed_error
+    digits = spoken_phone_to_digits(value)
+    try:
+        return normalize(digits)
+    except ValueError as spoken_error:
+        raise CustomerInputError(str(spoken_error)) from spoken_error
+
+
+_COMMAND_NAMES = {
+    "yes",
+    "yes please",
+    "yeah",
+    "yep",
+    "confirm",
+    "confirm booking",
+    "confirm cancellation",
+    "confirm reschedule",
+    "okay",
+    "ok",
+    "no",
+    "no thanks",
+    "cancel",
+    "cancel it",
+    "dont cancel",
+    "do not cancel",
+    "book it",
+    "reschedule it",
+    "first",
+    "first one",
+    "second",
+    "second one",
+    "third",
+    "third one",
+    "last one",
+    "the available one",
+}
+
+
+def looks_like_customer_name_command(value: str) -> bool:
+    normalized = value.strip().casefold().replace("don't", "dont")
+    normalized = re.sub(r"[^a-z0-9']+", " ", normalized)
+    normalized = " ".join(normalized.split())
+    if normalized in _COMMAND_NAMES:
+        return True
+    return bool(
+        re.fullmatch(
+            r"(?:the\s+)?(?:first|second|third|fourth|fifth|last)"
+            r"(?:\s+(?:one|option|slot|appointment))?",
+            normalized,
+        )
+    )
+
+
+def parse_customer_name_field(
+    value: str,
+    normalize: Callable[[str], str],
+) -> str:
+    """Accept plausible names while rejecting obvious workflow commands."""
+
+    if looks_like_customer_name_command(value):
+        raise CustomerInputError("Customer name looks like a workflow command.")
+    return normalize(value)

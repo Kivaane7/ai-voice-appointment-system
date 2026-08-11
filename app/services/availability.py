@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models.appointment import (
@@ -102,7 +102,8 @@ class AvailabilityService:
 
         bounded_limit = max(1, min(limit, 50))
         business_timezone = self._organisation_timezone()
-        now = self._now_factory().astimezone(business_timezone)
+        now_source = self._now_factory()
+        now = now_source.astimezone(business_timezone)
         if requested_date < now.date():
             return []
 
@@ -185,7 +186,7 @@ class AvailabilityService:
             select(AppointmentHold).where(
                 AppointmentHold.organisation_id == self._organisation_id,
                 AppointmentHold.staff_id.in_(staff_names),
-                AppointmentHold.expires_at > func.now(),
+                AppointmentHold.expires_at > now_source,
                 AppointmentHold.start_time < end_of_day,
                 AppointmentHold.end_time > start_of_day,
             )

@@ -82,6 +82,7 @@ class AgentState(TypedDict):
     reschedule_decision: NotRequired[str | None]
     reschedule_events: NotRequired[list[dict[str, str]]]
     application_response: NotRequired[str | None]
+    last_operation_result: NotRequired[dict[str, object] | None]
 
 
 class ChatModel(Protocol):
@@ -456,6 +457,17 @@ def build_conversation_graph(
             reschedule_flow = RescheduleFlowState.new_conversation().model_dump(
                 mode="json"
             )
+            last_operation_result: dict[str, object] | None = {
+                "operation_type": "RESCHEDULE",
+                "status": result.status,
+                "source_appointment_id": result.source_appointment_id,
+                "replacement_reference": result.replacement_reference,
+                "service_name": result.service_name,
+                "staff_name": result.staff_name,
+                "location_name": result.location_name,
+                "starts_at": result.starts_at.isoformat() if result.starts_at else None,
+                "ends_at": result.ends_at.isoformat() if result.ends_at else None,
+            }
         elif result.status == "SLOT_CONFLICT":
             current = RescheduleFlowState.model_validate(
                 state.get("reschedule_flow", {})
@@ -474,6 +486,7 @@ def build_conversation_graph(
                 response += "\n" + _format_reschedule_options(result.alternatives)
             else:
                 response += " Please choose another date or time preference."
+            last_operation_result = None
         elif result.status == "NO_CHANGE":
             current = RescheduleFlowState.model_validate(
                 state.get("reschedule_flow", {})
@@ -487,13 +500,16 @@ def build_conversation_graph(
                 deep=True,
             ).model_dump(mode="json")
             response = result.message
+            last_operation_result = None
         else:
             response = result.message
             reschedule_flow = state.get("reschedule_flow", {})
+            last_operation_result = None
         return {
             "response": response,
             "reschedule_flow": reschedule_flow,
             "pending_reschedule_proposal": None,
+            "last_operation_result": last_operation_result,
             "reschedule_events": [
                 {
                     "event_type": "reschedule_confirmation_approved",
@@ -589,13 +605,21 @@ def build_conversation_graph(
             cancellation_flow = CancellationFlowState.new_conversation().model_dump(
                 mode="json"
             )
+            last_operation_result: dict[str, object] | None = {
+                "operation_type": "CANCEL",
+                "status": result.status,
+                "appointment_id": result.appointment_id,
+                "appointment_reference": result.appointment_reference,
+            }
         else:
             response = result.message
             cancellation_flow = state.get("cancellation_flow", {})
+            last_operation_result = None
         return {
             "response": response,
             "cancellation_flow": cancellation_flow,
             "pending_cancellation_proposal": None,
+            "last_operation_result": last_operation_result,
             "cancellation_events": [
                 {
                     "event_type": "cancellation_confirmation_approved",
@@ -697,6 +721,14 @@ def build_conversation_graph(
             booking_flow = BookingFlowState.new_conversation().model_dump(
                 mode="json"
             )
+            last_operation_result: dict[str, object] | None = {
+                "operation_type": "BOOK",
+                "status": result.status,
+                "appointment_id": result.appointment_id,
+                "appointment_reference": result.appointment_reference,
+                "starts_at": result.starts_at.isoformat() if result.starts_at else None,
+                "ends_at": result.ends_at.isoformat() if result.ends_at else None,
+            }
         elif result.status == "SLOT_CONFLICT":
             response = (
                 "That slot is no longer available. Please choose another time."
@@ -707,19 +739,23 @@ def build_conversation_graph(
             booking_flow = current.on_time_preference_change(None).model_dump(
                 mode="json"
             )
+            last_operation_result = None
         elif result.status == "CUSTOMER_CONFLICT":
             response = (
                 "I could not safely verify the customer details. "
                 "Please provide the name and phone number again."
             )
             booking_flow = state.get("booking_flow", {})
+            last_operation_result = None
         else:
             response = result.message
             booking_flow = state.get("booking_flow", {})
+            last_operation_result = None
         return {
             "response": response,
             "booking_flow": booking_flow,
             "pending_booking_proposal": None,
+            "last_operation_result": last_operation_result,
             "booking_events": [
                 {
                     "event_type": "booking_confirmation_approved",

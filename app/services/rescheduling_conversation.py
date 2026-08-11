@@ -17,8 +17,10 @@ from app.agent.booking import (
     resolve_displayed_slot_option,
 )
 from app.agent.rescheduling import RescheduleFlowState, RescheduleProposal
+from app.core.config import get_settings
 from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
+from app.services.customer_input import CustomerInputError, parse_phone_field
 
 _REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
 _PHONE_PATTERN = re.compile(
@@ -75,12 +77,28 @@ class RescheduleConversationService:
     @staticmethod
     def _extract_phone(message: str) -> str | None:
         match = _PHONE_PATTERN.search(message)
-        if match is None:
-            return None
+        phone_text = match.group(0) if match is not None else message
         try:
-            return normalize_customer_phone(match.group(0))
-        except ValueError:
+            return parse_phone_field(
+                phone_text,
+                RescheduleConversationService._normalize_verification_phone,
+            )
+        except (CustomerInputError, ValueError):
             return None
+
+    @staticmethod
+    def _normalize_verification_phone(value: str) -> str:
+        normalized = normalize_customer_phone(value)
+        settings = get_settings()
+        if settings.demo_phone_region == "LK":
+            candidate = normalized
+            if candidate.startswith("+94") and len(candidate[1:]) == 11:
+                return candidate
+            if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
+                return f"+94{candidate[1:]}"
+            if candidate.isdigit() and len(candidate) == 11 and candidate.startswith("94"):
+                return f"+{candidate}"
+        return normalized
 
     def _parse_date(self, message: str) -> date | None:
         normalized = " ".join(message.casefold().strip(" .!?").split())

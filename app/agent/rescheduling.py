@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.agent.booking import DisplayedSlotOption, SelectedSlot, TimePreference
-from app.agent.cancellation import VerifiedAppointment
+from app.agent.cancellation import DisplayedAppointmentCandidate, VerifiedAppointment
 
 
 RescheduleProposalStatus = Literal[
@@ -98,6 +98,9 @@ class RescheduleFlowState(BaseModel):
     appointment_reference: str | None = None
     normalized_phone: str | None = None
     verified_appointment: VerifiedAppointment | None = None
+    displayed_appointment_candidates: list[DisplayedAppointmentCandidate] = Field(
+        default_factory=list
+    )
     requested_date: date | None = None
     time_preference: TimePreference | None = None
     displayed_options: list[DisplayedSlotOption] = Field(default_factory=list)

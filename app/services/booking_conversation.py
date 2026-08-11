@@ -30,6 +30,7 @@ from app.services.catalog import (
     ServiceNotFoundError,
 )
 from app.services.customer_identity import CustomerIdentityService
+from app.services.customer_input import CustomerInputError, parse_customer_name_field, parse_phone_field
 
 
 @dataclass(frozen=True)
@@ -289,6 +290,8 @@ class BookingConversationService:
             if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
                 # canonicalize to +94...
                 return f"+94{candidate[1:]}"
+            if candidate.isdigit() and len(candidate) == 11 and candidate.startswith("94"):
+                return f"+{candidate}"
 
             # fall back to raising; do not invent country codes
             raise ValueError("invalid demo local phone")
@@ -307,7 +310,10 @@ class BookingConversationService:
             message,
             flags=re.IGNORECASE,
         )
-        return normalize_customer_name(normalized.rstrip(".!"))
+        return parse_customer_name_field(
+            normalized.rstrip(".!"),
+            normalize_customer_name,
+        )
 
     def _display_availability(
         self,
@@ -854,8 +860,11 @@ class BookingConversationService:
 
         if state.customer_phone is None:
             try:
-                customer_phone = self._validate_and_normalize_phone(user_message, state)
-            except ValueError:
+                customer_phone = parse_phone_field(
+                    user_message,
+                    lambda raw: self._validate_and_normalize_phone(raw, state),
+                )
+            except (CustomerInputError, ValueError):
                 # Friendly user-facing message without leaking internals.
                 settings = __import__("app.core.config", fromlist=["get_settings"]).get_settings()
                 if settings.demo_phone_region == "LK" and settings.demo_organisation_slug == self._organisation_slug:

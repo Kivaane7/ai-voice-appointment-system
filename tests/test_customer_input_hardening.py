@@ -1,0 +1,268 @@
+"""Focused tests for customer input and appointment-context hardening."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
+
+from app.agent.booking import (
+    BookingFlowState,
+    BookingProposal,
+    CustomerDraft,
+    DisplayedSlotOption,
+    SelectedSlot,
+)
+from app.agent.cancellation import (
+    AppointmentCandidateSelectionError,
+    CancellationFlowState,
+    DisplayedAppointmentCandidate,
+    resolve_displayed_appointment_candidate,
+)
+from app.agent.graph import build_conversation_graph
+from app.agent.rescheduling import RescheduleFlowState
+from app.services.booking import BookingResult
+from app.services.customer_input import (
+    CustomerInputError,
+    parse_customer_name_field,
+    parse_phone_field,
+)
+
+FIXED_NOW = datetime(2026, 8, 10, 0, 0, tzinfo=timezone.utc)
+SLOT_START = datetime(2026, 8, 11, 4, 30, tzinfo=timezone.utc)
+SLOT_END = SLOT_START + timedelta(hours=1)
+
+
+class NoCallModel:
+    def invoke(self, input: object) -> object:
+        raise AssertionError("model should not be called")
+
+
+class RecordingBookingExecutor:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def execute(self, proposal: BookingProposal) -> BookingResult:
+        self.calls += 1
+        return BookingResult(
+            status="SUCCESS",
+            message="confirmed",
+            appointment_id=123,
+            appointment_reference="APT-HARDENED-BOOK",
+            customer_id=456,
+            starts_at=proposal.selected_slot.start_time,
+            ends_at=proposal.selected_slot.end_time,
+        )
+
+
+def lk_phone_policy(value: str) -> str:
+    candidate = value.strip().replace(" ", "").replace("-", "")
+    if candidate.startswith("+94") and len(candidate[1:]) == 11:
+        return candidate
+    if candidate.startswith("94") and len(candidate) == 11:
+        return f"+{candidate}"
+    if candidate.startswith("0") and len(candidate) == 10 and candidate.isdigit():
+        return f"+94{candidate[1:]}"
+    raise ValueError("invalid phone")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0774588691", "+94774588691"),
+        ("+94774588691", "+94774588691"),
+        ("94774588691", "+94774588691"),
+        ("zero seven seven four five double eight six nine one", "+94774588691"),
+        ("oh seven seven four five eight eight six nine one", "+94774588691"),
+        ("zero seven seven four five triple eight six nine", "+94774588869"),
+    ],
+)
+def test_phone_field_accepts_typed_and_spoken_demo_formats(raw, expected) -> None:
+    assert parse_phone_field(raw, lk_phone_policy) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "zero seven",
+        "zero seven double",
+        "seven hills",
+        "",
+    ],
+)
+def test_phone_field_rejects_invalid_spoken_values(raw) -> None:
+    with pytest.raises(CustomerInputError):
+        parse_phone_field(raw, lk_phone_policy)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Kivaane",
+        "Kivaane Anton",
+        "Anne-Marie",
+        "O'Connor",
+        "A. Perera",
+        "Mohamed Ali",
+    ],
+)
+def test_customer_name_field_keeps_flexible_real_names(raw) -> None:
+    assert parse_customer_name_field(raw, lambda value: " ".join(value.split()))
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "yes",
+        "confirm",
+        "cancel it",
+        "first one",
+        "book it",
+        "reschedule it",
+    ],
+)
+def test_customer_name_field_rejects_workflow_commands(raw) -> None:
+    with pytest.raises(CustomerInputError):
+        parse_customer_name_field(raw, lambda value: value)
+
+
+def appointment_candidate(ordinal: int, reference: str) -> DisplayedAppointmentCandidate:
+    return DisplayedAppointmentCandidate(
+        ordinal=ordinal,
+        organisation_id=1,
+        appointment_id=100 + ordinal,
+        public_reference=reference,
+        service_name="Initial Consultation",
+        staff_name="Asha Perera",
+        start_time=SLOT_START + timedelta(days=ordinal),
+        end_time=SLOT_END + timedelta(days=ordinal),
+        status="CONFIRMED",
+        display_timezone="Asia/Colombo",
+    )
+
+
+def test_single_displayed_appointment_allows_this_one() -> None:
+    candidate = appointment_candidate(1, "APT-ONE1111")
+    assert resolve_displayed_appointment_candidate("this appointment", [candidate]) == candidate
+
+
+def test_multiple_displayed_appointments_require_precise_choice() -> None:
+    first = appointment_candidate(1, "APT-FIRST1111")
+    second = appointment_candidate(2, "APT-SECOND2222")
+    with pytest.raises(AppointmentCandidateSelectionError):
+        resolve_displayed_appointment_candidate("this appointment", [first, second])
+    assert resolve_displayed_appointment_candidate("the second one", [first, second]) == second
+    assert resolve_displayed_appointment_candidate("APT-FIRST1111", [first, second]) == first
+
+
+def displayed_slot() -> DisplayedSlotOption:
+    return DisplayedSlotOption(
+        ordinal=1,
+        organisation_id=1,
+        service_id=2,
+        service_name="Initial Consultation",
+        staff_id=3,
+        staff_name="Asha Perera",
+        location_id=4,
+        location_name="Main Office",
+        start_time=SLOT_START,
+        end_time=SLOT_END,
+        duration_minutes=60,
+        generated_at=FIXED_NOW,
+    )
+
+
+def booking_proposal() -> BookingProposal:
+    slot = SelectedSlot.from_displayed_option(displayed_slot())
+    return BookingProposal(
+        thread_id="hardening-thread",
+        organisation_id=1,
+        selected_slot=slot,
+        customer_draft=CustomerDraft(name="Kivaane", phone="+94774588691"),
+        created_at=FIXED_NOW,
+        expires_at=FIXED_NOW + timedelta(minutes=15),
+    )
+
+
+def test_graph_records_completed_booking_for_safe_followup() -> None:
+    executor = RecordingBookingExecutor()
+    graph = build_conversation_graph(
+        NoCallModel(),
+        InMemorySaver(),
+        booking_executor=executor,
+    )
+    proposal = booking_proposal()
+    flow = BookingFlowState(
+        active=True,
+        organisation_id=1,
+        service_id=2,
+        service_name="Initial Consultation",
+        displayed_options=[displayed_slot()],
+        selected_slot=proposal.selected_slot,
+        proposal=proposal,
+        confirmation_state="pending_confirmation",
+        customer_name="Kivaane",
+        customer_phone="+94774588691",
+    )
+    config = {"configurable": {"thread_id": "hardening-thread"}}
+    graph.invoke(
+        {
+            "history": [],
+            "user_message": "prepare",
+            "include_introduction": False,
+            "booking_flow": flow.model_dump(mode="json"),
+            "pending_booking_proposal": proposal.model_dump(mode="json"),
+        },
+        config=config,
+    )
+    output = graph.invoke(
+        Command(
+            resume={"decision": "CONFIRM", "proposal_id": proposal.proposal_id}
+        ),
+        config=config,
+    )
+    state = graph.get_state(config).values
+
+    assert executor.calls == 1
+    assert output["response"] == "Your appointment has been confirmed. Reference: APT-HARDENED-BOOK."
+    assert state["last_operation_result"]["operation_type"] == "BOOK"
+    assert state["pending_booking_proposal"] is None
+
+
+def test_operation_switch_clear_rules_are_checkpoint_safe() -> None:
+    booking_flow = BookingFlowState(
+        active=True,
+        displayed_options=[displayed_slot()],
+        selected_slot=SelectedSlot.from_displayed_option(displayed_slot()),
+        confirmation_state="pending_confirmation",
+    )
+    cancellation_flow = CancellationFlowState(
+        active=True,
+        displayed_appointment_candidates=[appointment_candidate(1, "APT-CLEAR1111")],
+        confirmation_state="pending_confirmation",
+    )
+    reschedule_flow = RescheduleFlowState(
+        active=True,
+        displayed_options=[displayed_slot()],
+        displayed_appointment_candidates=[appointment_candidate(1, "APT-CLEAR2222")],
+        confirmation_state="pending_confirmation",
+    )
+
+    assert booking_flow.model_copy(
+        update={
+            "displayed_options": [],
+            "selected_slot": None,
+            "proposal": None,
+            "confirmation_state": None,
+        },
+        deep=True,
+    ).selected_slot is None
+    assert cancellation_flow.model_copy(
+        update={
+            "displayed_appointment_candidates": [],
+            "proposal": None,
+            "confirmation_state": None,
+        },
+        deep=True,
+    ).displayed_appointment_candidates == []
+    assert reschedule_flow.clear_target(keep_preferences=False).displayed_options == []
