@@ -693,15 +693,25 @@ class ConversationAgentService:
                         config=graph_config,
                     )
                 else:
-                    reschedule_turn = (
-                    self._reschedule_conversation.process(
-                        session=session,
-                        thread_id=str(conversation.thread_id),
-                        user_message=user_message,
-                        current_state=snapshot_values.get("reschedule_flow"),
+                    view_appointments_turn = (
+                        self._cancellation_conversation.process_view_appointments(
+                            session=session,
+                            user_message=user_message,
+                            current_state=snapshot_values.get("view_appointments_flow"),
+                        )
+                        if self._cancellation_conversation is not None
+                        else None
                     )
-                    if self._reschedule_conversation is not None
-                    else None
+                    reschedule_turn = (
+                        self._reschedule_conversation.process(
+                            session=session,
+                            thread_id=str(conversation.thread_id),
+                            user_message=user_message,
+                            current_state=snapshot_values.get("reschedule_flow"),
+                        )
+                        if self._reschedule_conversation is not None
+                        and view_appointments_turn is None
+                        else None
                     )
                     cancellation_turn = (
                         self._cancellation_conversation.process(
@@ -712,6 +722,7 @@ class ConversationAgentService:
                         )
                         if self._cancellation_conversation is not None
                         and reschedule_turn is None
+                        and view_appointments_turn is None
                         else None
                     )
                     booking_turn = (
@@ -727,12 +738,27 @@ class ConversationAgentService:
                         if self._booking_conversation is not None
                         and cancellation_turn is None
                         and reschedule_turn is None
+                        and view_appointments_turn is None
                         else None
                     )
-                    if reschedule_turn is not None:
+                    if view_appointments_turn is not None:
+                        graph_input.update(self._clear_all_mutation_state())
+                        graph_input.update(
+                            {
+                                "view_appointments_flow": (
+                                    view_appointments_turn.view_appointments_flow
+                                ),
+                                "application_response": view_appointments_turn.response,
+                                "booking_events": [],
+                                "cancellation_events": [],
+                                "reschedule_events": [],
+                            }
+                        )
+                    elif reschedule_turn is not None:
                         graph_input.update(
                             self._empty_mutation_state("RESCHEDULE")
                         )
+                        graph_input["view_appointments_flow"] = None
                         graph_input.update(
                             {
                                 "reschedule_flow": (
@@ -752,6 +778,7 @@ class ConversationAgentService:
                         )
                     elif cancellation_turn is not None:
                         graph_input.update(self._empty_mutation_state("CANCEL"))
+                        graph_input["view_appointments_flow"] = None
                         graph_input.update(
                             {
                                 "cancellation_flow": (
@@ -771,6 +798,7 @@ class ConversationAgentService:
                         )
                     elif booking_turn is not None:
                         graph_input.update(self._empty_mutation_state("BOOK"))
+                        graph_input["view_appointments_flow"] = None
                         graph_input.update(
                             {
                                 "booking_flow": booking_turn.booking_flow.model_dump(

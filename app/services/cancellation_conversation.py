@@ -41,6 +41,12 @@ class CancellationConversationResult:
     pending_proposal: CancellationProposal | None = None
 
 
+@dataclass(frozen=True)
+class ViewAppointmentsConversationResult:
+    response: str
+    view_appointments_flow: dict[str, object] | None
+
+
 class CancellationConversationService:
     """Collect and verify cancellation facts before requesting approval."""
 
@@ -63,6 +69,20 @@ class CancellationConversationService:
             or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
             or re.search(r"\bcancel\b\s+apt-", normalized)
             or normalized == "cancel appointment"
+        )
+
+    @staticmethod
+    def _is_view_appointments_intent(message: str) -> bool:
+        normalized = " ".join(message.casefold().split())
+        return bool(
+            re.search(
+                r"\b(view|show|see|list|check|find)\b.*\b(my\s+)?appointments?\b",
+                normalized,
+            )
+            or re.search(
+                r"\b(my\s+)?appointments?\b.*\b(view|show|see|list|check|find)\b",
+                normalized,
+            )
         )
 
     @staticmethod
@@ -141,6 +161,79 @@ class CancellationConversationService:
             f"Time: {friendly_time_range(appointment.starts_at, appointment.ends_at)}\n"
             f"Status: {appointment.status}"
         )
+
+    @classmethod
+    def _format_view_appointment(cls, appointment: VerifiedAppointment) -> str:
+        location = (
+            f"\nLocation: {appointment.location_name}"
+            if appointment.location_name
+            else ""
+        )
+        return f"{cls._format_appointment(appointment)}{location}"
+
+    def process_view_appointments(
+        self,
+        *,
+        session: Session,
+        user_message: str,
+        current_state: dict[str, object] | None,
+    ) -> ViewAppointmentsConversationResult | None:
+        """Handle a read-only tenant-safe appointment lookup by phone."""
+
+        state = dict(current_state or {})
+        active = bool(state.get("active"))
+        if not active and not self._is_view_appointments_intent(user_message):
+            return None
+
+        if self._is_abandon_intent(user_message):
+            return ViewAppointmentsConversationResult(
+                "Okay, I won't look up appointments right now.",
+                None,
+            )
+
+        state["active"] = True
+        phone = (
+            str(state["normalized_phone"])
+            if isinstance(state.get("normalized_phone"), str)
+            else self._extract_phone(user_message)
+        )
+        if phone is None:
+            return ViewAppointmentsConversationResult(
+                "What phone number was used for the appointment?",
+                state,
+            )
+
+        verifier = CancellationVerificationService(
+            session,
+            organisation_slug=self._organisation_slug,
+            now_factory=self._now_factory,
+        )
+        appointments = verifier.find_future_active_by_phone(
+            normalized_phone=phone,
+            limit=5,
+        )
+        if not appointments:
+            return ViewAppointmentsConversationResult(
+                "I couldn't find any future active appointments for that phone number.",
+                None,
+            )
+        if len(appointments) == 1:
+            return ViewAppointmentsConversationResult(
+                "I found this future active appointment:\n"
+                + self._format_view_appointment(appointments[0]),
+                None,
+            )
+
+        lines = ["I found more than one future active appointment:"]
+        for index, appointment in enumerate(appointments, start=1):
+            lines.append(
+                f"{index}. {appointment.appointment_reference} — "
+                f"{appointment.service_name}, "
+                f"{friendly_date(appointment.starts_at)} "
+                f"{friendly_time_range(appointment.starts_at, appointment.ends_at)}, "
+                f"{appointment.status}"
+            )
+        return ViewAppointmentsConversationResult("\n".join(lines), None)
 
     def _proposal(
         self,

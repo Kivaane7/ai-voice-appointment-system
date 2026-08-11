@@ -83,6 +83,7 @@ class AgentState(TypedDict):
     pending_reschedule_proposal: NotRequired[dict[str, object] | None]
     reschedule_decision: NotRequired[str | None]
     reschedule_events: NotRequired[list[dict[str, str]]]
+    view_appointments_flow: NotRequired[dict[str, object] | None]
     application_response: NotRequired[str | None]
     last_operation_result: NotRequired[dict[str, object] | None]
 

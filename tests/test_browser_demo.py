@@ -109,6 +109,44 @@ def test_demo_js_scrolls_transcript_after_messages() -> None:
         assert "window.scrollTo" not in js_text
 
 
+def test_demo_js_restores_chat_focus_after_request_reset() -> None:
+    """Chat sends return focus to input without stealing focus from voice flows."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function focusMessageInputIfChatReady()" in js_text
+        assert "focusMessageInputIfChatReady();" in js_text.split(
+            "function resetRequestState()"
+        )[1].split("  function clearVoiceTimers()")[0]
+        focus_block = js_text.split("function focusMessageInputIfChatReady()")[1].split(
+            "  function setStatus"
+        )[0]
+        assert 'currentMode !== "chat"' in focus_block
+        assert "isListening" in focus_block
+        assert "manualListening" in focus_block
+        assert 'currentVoiceChannel === "phone"' in focus_block
+        assert "messageInput.focus();" in focus_block
+
+
+def test_demo_js_enter_key_sends_once_through_guarded_send_path() -> None:
+    """Enter prevents the browser submit and uses the same duplicate guard."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        keydown_block = js_text.split('messageInput.addEventListener("keydown"')[1].split("});")[0]
+        submit_block = js_text.split('chatForm.addEventListener("submit"')[1].split("});")[0]
+        assert "e.preventDefault();" in keydown_block
+        assert keydown_block.count("sendMessage(") == 1
+        assert submit_block.count("sendMessage(") == 1
+        assert "if (!trimmed || isSending) return;" in js_text
+
+
 def test_demo_js_speech_recognition_does_not_auto_send() -> None:
     """Verify speech recognition onresult populates input without auto-sending."""
 

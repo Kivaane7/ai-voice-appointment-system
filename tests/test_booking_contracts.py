@@ -114,6 +114,32 @@ def test_ordinal_selection_with_empty_options_is_rejected() -> None:
         resolve_displayed_slot_option("first", [])
 
 
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "book that slot",
+        "that slot",
+        "the available slot",
+        "book the available slot",
+        "the available one",
+        "that one",
+    ],
+)
+def test_sole_displayed_slot_can_be_selected_by_context_phrase(choice: str) -> None:
+    only = make_option(1, staff_name="Nimal Fernando")
+
+    assert resolve_displayed_slot_option(choice, [only]) == only
+
+
+@pytest.mark.parametrize(
+    "choice",
+    ["book that slot", "that slot", "that one", "the available one"],
+)
+def test_context_slot_phrase_does_not_guess_with_multiple_slots(choice: str) -> None:
+    with pytest.raises(SlotSelectionError, match="ambiguous"):
+        resolve_displayed_slot_option(choice, make_options())
+
+
 def test_selected_slot_contains_one_exact_staff() -> None:
     selected = SelectedSlot.from_displayed_option(make_option(1))
 

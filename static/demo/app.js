@@ -131,6 +131,7 @@
     if (btnSend) btnSend.disabled = false;
     if (messageInput) messageInput.disabled = false;
     setLoading(false);
+    focusMessageInputIfChatReady();
   }
 
   function clearVoiceTimers() {
@@ -183,6 +184,31 @@
     window.requestAnimationFrame(function () {
       if (chatTranscript) {
         chatTranscript.scrollTop = chatTranscript.scrollHeight;
+      }
+    });
+  }
+
+  function focusMessageInputIfChatReady() {
+    if (
+      currentMode !== "chat" ||
+      isListening ||
+      manualListening ||
+      currentVoiceChannel === "phone" ||
+      !messageInput ||
+      messageInput.disabled
+    ) {
+      return;
+    }
+    window.requestAnimationFrame(function () {
+      if (
+        currentMode === "chat" &&
+        !isListening &&
+        !manualListening &&
+        currentVoiceChannel !== "phone" &&
+        messageInput &&
+        !messageInput.disabled
+      ) {
+        messageInput.focus();
       }
     });
   }

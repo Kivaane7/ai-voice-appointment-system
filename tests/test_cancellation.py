@@ -583,6 +583,95 @@ def test_phone_first_multiple_cancellation_disambiguates(
     assert "Please confirm this appointment cancellation" in proposal.response
 
 
+def test_view_appointments_phone_input_does_not_route_to_slot_resolver(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    _, service = appointment_management_runtime(settings, factory)
+
+    with factory() as session:
+        booking = service.respond(
+            "I want to book an appointment.",
+            session=session,
+        )
+        service.respond(
+            "Initial Consultation",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        service.respond(
+            "Tomorrow",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        service.respond(
+            "Morning",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        lookup = service.respond(
+            "I want to view my appointments.",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        viewed = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+
+    assert lookup.response == "What phone number was used for the appointment?"
+    assert "current displayed availability list" not in viewed.response
+    assert "I found this future active appointment" in viewed.response
+    assert TEST_REFERENCE in viewed.response
+    assert "Initial Consultation" in viewed.response
+
+
+def test_cancellation_phone_input_does_not_route_to_stale_slot_resolver(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    _, service = appointment_management_runtime(settings, factory)
+
+    with factory() as session:
+        booking = service.respond(
+            "I want to book an appointment.",
+            session=session,
+        )
+        service.respond(
+            "Initial Consultation",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        service.respond(
+            "Tomorrow",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        service.respond(
+            "Morning",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        cancel = service.respond(
+            "I want to cancel my appointment.",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+        proposal = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+
+    assert cancel.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
+    assert "current displayed availability list" not in proposal.response
+    assert "Please confirm this appointment cancellation" in proposal.response
+    assert TEST_REFERENCE in proposal.response
+
+
 def test_no_rejects_cancellation_without_write(cancellation_database) -> None:
     settings, factory = cancellation_database
     _, service = cancellation_runtime(settings, factory)

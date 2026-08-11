@@ -650,7 +650,14 @@ def resolve_displayed_slot_option(
         )
     )
     available_one_requested = bool(
-        re.fullmatch(r"(?:the\s+)?available(?:\s+(?:slot|option|one))?", normalized)
+        re.fullmatch(
+            r"(?:(?:book|select|choose)\s+)?(?:the\s+)?available(?:\s+(?:slot|option|one))?",
+            normalized,
+        )
+        or re.fullmatch(
+            r"(?:(?:book|select|choose)\s+)?(?:that|this)(?:\s+(?:slot|option|one))?",
+            normalized,
+        )
     )
     explicit_ordinals = {
         token_ordinal
