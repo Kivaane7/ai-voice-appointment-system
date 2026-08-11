@@ -8,7 +8,14 @@ import re
 from sqlalchemy.orm import Session
 
 from app.agent.booking import normalize_customer_phone
-from app.agent.cancellation import CancellationFlowState, CancellationProposal
+from app.agent.cancellation import (
+    AppointmentCandidateSelectionError,
+    CancellationFlowState,
+    CancellationProposal,
+    DisplayedAppointmentCandidate,
+    VerifiedAppointment,
+    resolve_displayed_appointment_candidate,
+)
 from app.core.config import get_settings
 from app.services.cancellation import CancellationVerificationService
 from app.services.customer_input import (
@@ -86,6 +93,100 @@ class CancellationConversationService:
             ),
         )
 
+    def _candidate_from_verified(
+        self,
+        appointment: VerifiedAppointment,
+        *,
+        ordinal: int,
+    ) -> DisplayedAppointmentCandidate:
+        return DisplayedAppointmentCandidate(
+            ordinal=ordinal,
+            organisation_id=appointment.organisation_id,
+            appointment_id=appointment.appointment_id,
+            public_reference=appointment.appointment_reference,
+            service_name=appointment.service_name,
+            staff_name=appointment.staff_name,
+            start_time=appointment.starts_at,
+            end_time=appointment.ends_at,
+            status=appointment.status,
+            location_name=appointment.location_name,
+        )
+
+    @staticmethod
+    def _format_appointment(appointment: VerifiedAppointment) -> str:
+        return (
+            f"Reference: {appointment.appointment_reference}\n"
+            f"Service: {appointment.service_name}\n"
+            f"Staff: {appointment.staff_name}\n"
+            f"Date: {appointment.starts_at.date().isoformat()}\n"
+            f"Time: {appointment.starts_at.strftime('%H:%M')} - "
+            f"{appointment.ends_at.strftime('%H:%M')}\n"
+            f"Status: {appointment.status}"
+        )
+
+    def _proposal(
+        self,
+        *,
+        thread_id: str,
+        state: CancellationFlowState,
+        appointment: VerifiedAppointment,
+    ) -> CancellationConversationResult:
+        created_at = self._now_factory()
+        proposal = CancellationProposal(
+            thread_id=thread_id,
+            appointment=appointment,
+            created_at=created_at,
+            expires_at=created_at + timedelta(minutes=15),
+        )
+        updated = state.model_copy(
+            update={
+                "appointment_reference": appointment.appointment_reference,
+                "normalized_phone": appointment.normalized_phone,
+                "verified_appointment": appointment,
+                "displayed_appointment_candidates": [],
+                "proposal": proposal,
+                "confirmation_state": "pending_confirmation",
+            },
+            deep=True,
+        )
+        return CancellationConversationResult("", updated, proposal)
+
+    def _candidate_response(
+        self,
+        *,
+        thread_id: str,
+        appointments: list[VerifiedAppointment],
+        state: CancellationFlowState,
+    ) -> CancellationConversationResult:
+        candidates = [
+            self._candidate_from_verified(appointment, ordinal=index)
+            for index, appointment in enumerate(appointments, start=1)
+        ]
+        if len(candidates) == 1:
+            return self._proposal(
+                thread_id=thread_id,
+                state=state,
+                appointment=appointments[0],
+            )
+        lines = ["I found more than one eligible appointment. Which one should I cancel?"]
+        for candidate in candidates:
+            lines.append(
+                f"{candidate.ordinal}. {candidate.public_reference} — "
+                f"{candidate.service_name}, "
+                f"{candidate.start_time.strftime('%Y-%m-%d %H:%M')}, "
+                f"{candidate.status}"
+            )
+        return CancellationConversationResult(
+            "\n".join(lines),
+            state.model_copy(
+                update={
+                    "displayed_appointment_candidates": candidates,
+                    "verified_appointment": None,
+                },
+                deep=True,
+            ),
+        )
+
     def process(
         self,
         *,
@@ -100,6 +201,32 @@ class CancellationConversationService:
                 return None
             state = state.model_copy(update={"active": True}, deep=True)
 
+        verifier = CancellationVerificationService(
+            session,
+            organisation_slug=self._organisation_slug,
+            now_factory=self._now_factory,
+        )
+
+        if state.displayed_appointment_candidates and state.normalized_phone:
+            try:
+                candidate = resolve_displayed_appointment_candidate(
+                    user_message,
+                    state.displayed_appointment_candidates,
+                )
+            except AppointmentCandidateSelectionError:
+                pass
+            else:
+                verified = verifier.verify(
+                    appointment_reference=candidate.public_reference,
+                    normalized_phone=state.normalized_phone,
+                )
+                if verified is not None:
+                    return self._proposal(
+                        thread_id=thread_id,
+                        state=state,
+                        appointment=verified,
+                    )
+
         reference = state.appointment_reference or self._extract_reference(user_message)
         phone = state.normalized_phone or self._extract_phone(user_message)
         state = state.model_copy(
@@ -109,10 +236,26 @@ class CancellationConversationService:
             },
             deep=True,
         )
-        if reference is None:
+        if reference is None and phone is None:
             return CancellationConversationResult(
-                "What is the appointment reference?",
+                "Please provide your appointment reference or the phone number used for the booking.",
                 state,
+            )
+        if reference is None and phone is not None:
+            appointments = verifier.find_future_active_by_phone(
+                normalized_phone=phone,
+                limit=5,
+            )
+            if not appointments:
+                return CancellationConversationResult(
+                    _NEUTRAL_FAILURE
+                    + " Please provide the appointment reference or phone number again.",
+                    CancellationFlowState(active=True),
+                )
+            return self._candidate_response(
+                thread_id=thread_id,
+                appointments=appointments,
+                state=state,
             )
         if phone is None:
             return CancellationConversationResult(
@@ -120,11 +263,7 @@ class CancellationConversationService:
                 state,
             )
 
-        verified = CancellationVerificationService(
-            session,
-            organisation_slug=self._organisation_slug,
-            now_factory=self._now_factory,
-        ).verify(
+        verified = verifier.verify(
             appointment_reference=reference,
             normalized_phone=phone,
         )
@@ -135,23 +274,4 @@ class CancellationConversationService:
                 CancellationFlowState(active=True),
             )
 
-        created_at = self._now_factory()
-        proposal = CancellationProposal(
-            thread_id=thread_id,
-            appointment=verified,
-            created_at=created_at,
-            expires_at=created_at + timedelta(minutes=15),
-        )
-        updated = state.model_copy(
-            update={
-                "verified_appointment": verified,
-                "proposal": proposal,
-                "confirmation_state": "pending_confirmation",
-            },
-            deep=True,
-        )
-        return CancellationConversationResult(
-            response="",
-            cancellation_flow=updated,
-            pending_proposal=proposal,
-        )
+        return self._proposal(thread_id=thread_id, state=state, appointment=verified)

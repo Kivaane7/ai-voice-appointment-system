@@ -262,7 +262,9 @@ def test_same_date_reschedule_can_fall_back_to_available_times(
             thread_id=intent.thread_id,
         )
 
-    assert intent.response == "What is the appointment reference?"
+    assert intent.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
     assert reference.response == "What phone number was used for the appointment?"
     assert "I verified your current appointment" in phone.response
     assert "What new date" in phone.response
@@ -281,6 +283,41 @@ def test_same_date_reschedule_can_fall_back_to_available_times(
         ZoneInfo(settings.demo_business_timezone)
     ).date()
     assert state.time_preference == "any"
+    assert state.displayed_options
+
+
+def test_phone_first_reschedule_and_compound_target(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    graph, service = runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to reschedule my appointment.", session=session)
+        verified_turn = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        availability = service.respond(
+            "move it to tomorrow afternoon",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert intent.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
+    assert "I verified your current appointment" in verified_turn.response
+    assert "What new date" in verified_turn.response
+    assert "available replacement times" in availability.response
+    assert "What new date" not in availability.response
+    assert "morning, afternoon" not in availability.response
+
+    snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+    state = RescheduleFlowState.model_validate(snapshot.values["reschedule_flow"])
+    assert state.verified_appointment is not None
+    assert state.requested_date == date(2026, 8, 11)
+    assert state.time_preference == "afternoon"
     assert state.displayed_options
 
 

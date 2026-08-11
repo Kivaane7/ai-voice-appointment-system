@@ -359,7 +359,9 @@ def test_hitl_keeps_db_unchanged_until_yes_and_yes_cannot_repeat_write(
             session=session,
             thread_id=intent.thread_id,
         )
-    assert intent.response == "What is the appointment reference?"
+    assert intent.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
     assert reference.response == "What phone number was used for the appointment?"
     assert "Please confirm this appointment cancellation" in proposal.response
     assert "Initial Consultation" in proposal.response
@@ -432,10 +434,95 @@ def test_cancellation_accepts_reference_with_trailing_punctuation(
             thread_id=intent.thread_id,
         )
 
-    assert intent.response == "What is the appointment reference?"
+    assert intent.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
     assert reference.response == "What phone number was used for the appointment?"
     assert "Please confirm this appointment cancellation" in proposal.response
     assert TEST_REFERENCE in proposal.response
+
+
+def test_phone_first_unique_cancellation_and_yes_this_one(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    graph, service = cancellation_runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to cancel my appointment.", session=session)
+        proposal = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        confirmed = service.respond(
+            "yes this one",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        repeated = service.respond(
+            "is it cancelled?",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert intent.response == (
+        "Please provide your appointment reference or the phone number used for the booking."
+    )
+    assert "Please confirm this appointment cancellation" in proposal.response
+    assert TEST_REFERENCE in proposal.response
+    assert confirmed.response.startswith("Your appointment has been cancelled.")
+    assert repeated.response == f"Yes. Appointment {TEST_REFERENCE} is cancelled."
+    snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+    assert snapshot.next == ()
+    with factory() as session:
+        assert session.scalar(
+            select(func.count())
+            .select_from(AppointmentOperation)
+            .where(AppointmentOperation.operation_type == "CANCEL")
+        ) == 1
+
+
+def test_phone_first_multiple_cancellation_disambiguates(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    with factory.begin() as session:
+        source = session.scalar(
+            select(Appointment).where(Appointment.reference == TEST_REFERENCE)
+        )
+        assert source is not None
+        session.add(
+            Appointment(
+                organisation_id=source.organisation_id,
+                customer_id=source.customer_id,
+                service_id=source.service_id,
+                staff_id=source.staff_id,
+                location_id=source.location_id,
+                reference="APT-MULTICANCEL0001",
+                start_time=source.start_time + timedelta(days=1),
+                end_time=source.end_time + timedelta(days=1),
+                status="CONFIRMED",
+            )
+        )
+
+    _, service = cancellation_runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to cancel my appointment.", session=session)
+        candidates = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        proposal = service.respond(
+            "1",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert "more than one eligible appointment" in candidates.response
+    assert "1." in candidates.response
+    assert "2." in candidates.response
+    assert "Please confirm this appointment cancellation" in proposal.response
 
 
 def test_no_rejects_cancellation_without_write(cancellation_database) -> None:

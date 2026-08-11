@@ -264,12 +264,12 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
                 thread_id=services.thread_id,
             )
             date_question = service.respond(
-                "yes",
+                "tomorrow",
                 session=session,
                 thread_id=services.thread_id,
             )
             availability = service.respond(
-                "tomorrow",
+                "afternoon",
                 session=session,
                 thread_id=services.thread_id,
             )
@@ -278,7 +278,8 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
             {"configurable": {"thread_id": services.thread_id}}
         )
         discovery = BookingFlowState.model_validate(
-            before_selection.values["booking_discovery"]
+            before_selection.values.get("booking_discovery")
+            or before_selection.values["booking_flow"]
         )
         expected_last = discovery.displayed_options[-1]
 
@@ -298,12 +299,12 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
                 session=session,
             )
             service.respond(
-                "yes",
+                "tomorrow",
                 session=session,
                 thread_id=invalidation_start.thread_id,
             )
             service.respond(
-                "tomorrow",
+                "afternoon",
                 session=session,
                 thread_id=invalidation_start.thread_id,
             )
@@ -326,9 +327,9 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
         )
 
         assert "Initial Consultation" in services.response
-        assert "Would you like availability" in staff.response
+        assert staff.response == "What date would you prefer for Initial Consultation?"
         assert date_question.response == (
-            "What date would you like me to check for Initial Consultation?"
+            "Do you prefer morning, afternoon, evening, or any available time?"
         )
         assert "available appointment times" in availability.response
         assert selection.response == "What name should I use for this appointment?"
@@ -338,7 +339,7 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
         )
         assert after_selection.values["booking_discovery"] is None
         assert "current displayed availability list" in isolated.response
-        assert invalidated_selection.response == "Which service would you like to book?"
+        assert "I only showed 3 services" in invalidated_selection.response
         with factory() as session:
             assert (
                 session.scalar(select(func.count()).select_from(Appointment))
@@ -964,16 +965,15 @@ def test_follow_up_time_preference_requeries_and_offers_only_real_alternatives()
 
         assert "available appointment times" in morning.response
         assert "no evening slots" in evening.response.casefold()
-        assert "morning" in evening.response.casefold()
-        assert "afternoon" in evening.response.casefold()
+        assert "available times on that date" in evening.response.casefold()
         snapshot = graph.get_state(
             {"configurable": {"thread_id": morning.thread_id}}
         )
         flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
         assert flow.service_name == "Initial Consultation"
         assert flow.date_preference == date(2026, 8, 11)
-        assert flow.time_preference == "evening"
-        assert flow.displayed_options == []
+        assert flow.time_preference == "any"
+        assert flow.displayed_options
         assert flow.selected_slot is None
         assert flow.proposal is None
 
@@ -1079,15 +1079,15 @@ def test_full_morning_names_real_afternoon_fallback_without_inventing_evening() 
         response = turn.response.casefold()
         assert "no morning slots" in response
         assert "initial consultation" in response
-        assert "2026-08-11" in response
-        assert "afternoon availability" in response
+        assert "tuesday, 11 august 2026" in response
+        assert "available times on that date" in response
         assert "evening" not in response
         snapshot = graph.get_state(
             {"configurable": {"thread_id": turn.thread_id}}
         )
         flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
-        assert flow.time_preference == "morning"
-        assert flow.displayed_options == []
+        assert flow.time_preference == "any"
+        assert flow.displayed_options
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(
@@ -1145,6 +1145,132 @@ def test_demo_phone_rejection_and_acceptance() -> None:
             assert "Please confirm these booking details" in accepted.response or "Please confirm" in accepted.response
             assert "Phone: +94771234567" in accepted.response
 
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_compound_booking_and_customer_details_are_not_reasked() -> None:
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            slots = service.respond(
+                "I want Initial Consultation tomorrow afternoon",
+                session=session,
+            )
+            selected = service.respond("1", session=session, thread_id=slots.thread_id)
+            review = service.respond(
+                "Kivaane 0774588691",
+                session=session,
+                thread_id=slots.thread_id,
+            )
+
+        assert "available appointment times" in slots.response
+        assert "Which service" not in slots.response
+        assert "What date" not in slots.response
+        assert "morning, afternoon" not in slots.response
+        assert selected.response == "What name should I use for this appointment?"
+        assert "Please confirm these booking details" in review.response
+        assert "Customer: Kivaane" in review.response
+        assert "Phone: +94774588691" in review.response
+
+        snapshot = graph.get_state({"configurable": {"thread_id": slots.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.service_name == "Initial Consultation"
+        assert flow.date_preference == date(2026, 8, 11)
+        assert flow.time_preference == "afternoon"
+        assert flow.customer_name == "Kivaane"
+        assert flow.customer_phone == "+94774588691"
+        assert flow.proposal is not None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_booking_single_field_customer_details_ask_only_missing_field() -> None:
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            name_turns = complete_proposal(
+                service,
+                factory,
+                phone="0774588691",
+                name="Kivaane",
+            )
+            intent = service.respond(
+                "I want Initial Consultation tomorrow afternoon",
+                session=session,
+            )
+            service.respond("1", session=session, thread_id=intent.thread_id)
+            phone_only = service.respond(
+                "0774588691",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+
+        assert name_turns["name"].response == (
+            "What phone number should I use for the booking?"
+        )
+        assert "Please confirm these booking details" in name_turns["proposal"].response
+        assert phone_only.response == "What name should I use for this appointment?"
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_phone == "+94774588691"
+        assert flow.customer_name is None
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(

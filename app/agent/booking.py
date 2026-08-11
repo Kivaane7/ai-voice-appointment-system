@@ -486,6 +486,7 @@ class BookingFlowState(BaseModel):
     staff_name: str | None = None
     date_preference: date | None = None
     time_preference: TimePreference | None = None
+    exact_time_minutes: int | None = None
     displayed_service_options: list[DisplayedServiceOption] = Field(
         default_factory=list
     )
@@ -514,6 +515,7 @@ class BookingFlowState(BaseModel):
                 "staff_name": None,
                 "date_preference": None,
                 "time_preference": None,
+                "exact_time_minutes": None,
                 "displayed_service_options": [],
                 "displayed_date_options": [],
                 "displayed_options": [],
@@ -548,6 +550,7 @@ class BookingFlowState(BaseModel):
         return self.model_copy(
             update={
                 "time_preference": time_preference,
+                "exact_time_minutes": None,
                 "displayed_options": [],
                 "displayed_date_options": [],
                 "selected_slot": None,
@@ -636,6 +639,10 @@ def resolve_displayed_slot_option(
     if last_requested and explicit_ordinals:
         raise SlotSelectionError("The slot selection was not recognized.")
     if last_requested:
+        ordinal = max(option.ordinal for option in displayed_options)
+    elif re.search(r"\b(?:earliest|first available)\b", normalized):
+        ordinal = min(option.ordinal for option in displayed_options)
+    elif re.search(r"\b(?:latest|last available)\b", normalized):
         ordinal = max(option.ordinal for option in displayed_options)
     else:
         candidates = explicit_ordinals

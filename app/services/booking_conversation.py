@@ -43,6 +43,10 @@ from app.services.customer_input import (
     parse_phone_field,
 )
 
+_PHONE_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])"
+)
+
 
 @dataclass(frozen=True)
 class BookingConversationResult:
@@ -165,8 +169,26 @@ class BookingConversationService:
         organisation_id: Optional[int] = None
         date: Optional[date] = None
         time_preference: Optional[TimePreference] = None
+        exact_time_minutes: Optional[int] = None
         staff_text: Optional[str] = None
         ordinal_text: Optional[str] = None
+
+    @staticmethod
+    def _parse_exact_time_minutes(message: str) -> int | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        match = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", normalized)
+        if match is None:
+            return None
+        hour = int(match.group(1))
+        minute = int(match.group(2) or "0")
+        meridiem = match.group(3)
+        if hour < 1 or hour > 12 or minute > 59:
+            return None
+        if meridiem == "pm" and hour != 12:
+            hour += 12
+        if meridiem == "am" and hour == 12:
+            hour = 0
+        return hour * 60 + minute
 
     @staticmethod
     def _unsupported_lifecycle_response(message: str) -> str | None:
@@ -214,6 +236,18 @@ class BookingConversationService:
             "any available time": "any",
         }
         return aliases.get(normalized)
+
+    @staticmethod
+    def _parse_exact_time_preference(message: str) -> TimePreference | None:
+        minutes = BookingConversationService._parse_exact_time_minutes(message)
+        if minutes is None:
+            return None
+        hour = minutes // 60
+        if hour < 12:
+            return "morning"
+        if hour < 17:
+            return "afternoon"
+        return "evening"
 
     @staticmethod
     def _is_available_dates_request(message: str) -> bool:
@@ -305,12 +339,15 @@ class BookingConversationService:
             if re.search(r"\b" + re.escape(token) + r"\b", normalized, flags=re.IGNORECASE):
                 time_pref = self._parse_time_preference(token)
                 break
+        exact_time_minutes = self._parse_exact_time_minutes(normalized)
+        if time_pref is None:
+            time_pref = self._parse_exact_time_preference(normalized)
 
         # Try to extract a service phrase following common booking verbs such
         # as "book" or "schedule" (e.g. "book an Initial Consultation").
         service_text = None
         svc_match = re.search(
-            r"(?:book|schedule|make)\s+(?:an?\s+)?(?P<svc>[A-Za-z][A-Za-z0-9\s\-&]+?)(?:\s+(?:today|tomorrow|on\s+\d{4}-\d{2}-\d{2}|morning|afternoon|evening|any|any time)|$)",
+            r"(?:book|schedule|make)\s+(?:an?\s+)?(?P<svc>[A-Za-z][A-Za-z0-9\s\-&]+?)(?:\s+(?:today|tomorrow|(?:on\s+)?\d{4}-\d{2}-\d{2}|morning|afternoon|evening|any|any time)|$)",
             normalized,
             flags=re.IGNORECASE,
         )
@@ -320,13 +357,13 @@ class BookingConversationService:
             # fallback: remove common booking intent phrasing and known date/time
             # tokens to leave service-like text for catalog resolution.
             service_text = re.sub(
-                r"^\s*(?:i\s+want\s+to\s+book|can\s+i\s+book|i\s+want\s+to\s+book\s+an|book|schedule)\b",
+                r"^\s*(?:i\s+want\s+to\s+book|can\s+i\s+book|i\s+want\s+to\s+book\s+an|i\s+want\s+an?|i\s+need\s+an?|book|schedule)\b",
                 "",
                 normalized,
                 flags=re.IGNORECASE,
             )
             service_text = re.sub(
-                r"\b(today|tomorrow|any time|any available time|morning|afternoon|evening)\b",
+                r"\b(today|tomorrow|\d{4}-\d{2}-\d{2}|any time|any available time|morning|afternoon|evening|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))\b",
                 "",
                 service_text,
                 flags=re.IGNORECASE,
@@ -351,6 +388,7 @@ class BookingConversationService:
             organisation_id=organisation_id,
             date=date_candidate,
             time_preference=time_pref,
+            exact_time_minutes=exact_time_minutes,
             staff_text=None,
             ordinal_text=None,
         )
@@ -392,6 +430,35 @@ class BookingConversationService:
             normalize_customer_name,
         )
 
+    def _extract_customer_name_and_phone(
+        self,
+        message: str,
+        state: BookingFlowState,
+    ) -> tuple[str | None, str | None]:
+        phone: str | None = None
+        name_text = message
+        phone_match = _PHONE_PATTERN.search(message)
+        if phone_match is not None:
+            phone_text = phone_match.group(0)
+            try:
+                phone = parse_phone_field(
+                    phone_text,
+                    lambda raw: self._validate_and_normalize_phone(raw, state),
+                )
+                name_text = (
+                    message[: phone_match.start()] + " " + message[phone_match.end() :]
+                )
+            except (CustomerInputError, ValueError):
+                phone = None
+        name_text = name_text.strip(" ,.-")
+        name: str | None = None
+        if name_text:
+            try:
+                name = self._customer_name(name_text)
+            except (CustomerInputError, ValueError):
+                name = None
+        return name, phone
+
     def _display_availability(
         self,
         session: Session,
@@ -423,6 +490,7 @@ class BookingConversationService:
             limit=50,
         )
         slots = all_slots
+        exact_requested = state.exact_time_minutes is not None
         if state.time_preference != "any":
             windows = {
                 "morning": (0, 12),
@@ -437,7 +505,76 @@ class BookingConversationService:
                 <= slot.starts_at.astimezone(self._timezone).hour
                 < end_hour
             ]
+        if exact_requested:
+            exact_slots = [
+                slot
+                for slot in slots
+                if (
+                    slot.starts_at.astimezone(self._timezone).hour * 60
+                    + slot.starts_at.astimezone(self._timezone).minute
+                )
+                == state.exact_time_minutes
+            ]
+            if exact_slots:
+                slots = exact_slots
+            else:
+                slots = sorted(
+                    slots,
+                    key=lambda slot: abs(
+                        (
+                            slot.starts_at.astimezone(self._timezone).hour * 60
+                            + slot.starts_at.astimezone(self._timezone).minute
+                        )
+                        - (state.exact_time_minutes or 0)
+                    ),
+                )
         generated_at = self._now_factory()
+        def build_displayed(
+            candidate_slots,
+            *,
+            generated_at: datetime,
+        ) -> list[DisplayedSlotOption]:
+            return [
+                DisplayedSlotOption(
+                    ordinal=index,
+                    organisation_id=state.organisation_id,
+                    service_id=state.service_id,
+                    service_name=state.service_name,
+                    staff_id=slot.staff_id,
+                    staff_name=slot.staff_name,
+                    location_id=slot.location_id,
+                    location_name=slot.location_name,
+                    start_time=slot.starts_at,
+                    end_time=slot.ends_at,
+                    duration_minutes=int(
+                        (slot.ends_at - slot.starts_at).total_seconds() // 60
+                    ),
+                    generated_at=generated_at,
+                )
+                for index, slot in enumerate(
+                    candidate_slots[: self._result_limit], start=1
+                )
+            ]
+
+        def format_displayed(
+            displayed_options: list[DisplayedSlotOption],
+            *,
+            heading: str,
+        ) -> str:
+            lines = [heading]
+            for option in displayed_options:
+                location = (
+                    f" at {option.location_name}" if option.location_name else ""
+                )
+                local_start = option.start_time.astimezone(self._timezone)
+                lines.append(
+                    f"{option.ordinal}. {self._format_date(local_start.date())} "
+                    f"at {local_start.strftime('%I:%M %p').lstrip('0')} - "
+                    f"{option.staff_name}{location}"
+                )
+            lines.append("Reply with an option number, earliest, latest, or say the last option.")
+            return "\n".join(lines)
+
         displayed = [
             DisplayedSlotOption(
                 ordinal=index,
@@ -462,22 +599,71 @@ class BookingConversationService:
             deep=True,
         )
         if not displayed:
-            available_periods: list[str] = []
-            period_windows = (
-                ("morning", 0, 12),
-                ("afternoon", 12, 17),
-                ("evening", 17, 24),
-            )
-            for period, start_hour, end_hour in period_windows:
-                if period == state.time_preference:
-                    continue
-                if any(
-                    start_hour
-                    <= slot.starts_at.astimezone(self._timezone).hour
-                    < end_hour
-                    for slot in all_slots
-                ):
-                    available_periods.append(period)
+            if all_slots:
+                fallback_displayed = build_displayed(
+                    all_slots,
+                    generated_at=generated_at,
+                )
+                fallback_state = state.model_copy(
+                    update={
+                        "time_preference": "any",
+                        "displayed_options": fallback_displayed,
+                    },
+                    deep=True,
+                )
+                return BookingConversationResult(
+                    response=format_displayed(
+                        fallback_displayed,
+                        heading=(
+                            f"There are no {state.time_preference} slots for "
+                            f"{state.service_name} on {self._format_date(state.date_preference)}.\n"
+                            "The available times on that date are:"
+                        ),
+                    ),
+                    booking_flow=fallback_state,
+                )
+
+            next_slots = []
+            for offset in range(1, 21):
+                candidate_date = state.date_preference + timedelta(days=offset)
+                next_slots = AvailabilityService(
+                    session,
+                    state.organisation_id,
+                    now_factory=self._now_factory,
+                ).get_available_slots(
+                    service_id=state.service_id,
+                    requested_date=candidate_date,
+                    staff_id=state.staff_id,
+                    limit=50,
+                )
+                if next_slots:
+                    break
+            if next_slots:
+                fallback_displayed = build_displayed(
+                    next_slots,
+                    generated_at=generated_at,
+                )
+                fallback_state = state.model_copy(
+                    update={
+                        "date_preference": fallback_displayed[0].start_time.astimezone(
+                            self._timezone
+                        ).date(),
+                        "time_preference": "any",
+                        "displayed_options": fallback_displayed,
+                    },
+                    deep=True,
+                )
+                return BookingConversationResult(
+                    response=format_displayed(
+                        fallback_displayed,
+                        heading=(
+                            f"There are no appointment slots available for "
+                            f"{state.service_name} on {self._format_date(state.date_preference)}.\n"
+                            "The next available times are:"
+                        ),
+                    ),
+                    booking_flow=fallback_state,
+                )
 
             if state.time_preference == "any":
                 unavailable = "appointment slots"
@@ -506,18 +692,11 @@ class BookingConversationService:
                 booking_flow=updated,
             )
 
-        lines = ["Here are the available appointment times:"]
-        for option in displayed:
-            location = (
-                f" at {option.location_name}" if option.location_name else ""
-            )
-            lines.append(
-                f"{option.ordinal}. {option.start_time.strftime('%H:%M')} - "
-                f"{option.staff_name}{location}"
-            )
-        lines.append("Reply with an option number, its ordinal, or say the last option.")
         return BookingConversationResult(
-            response="\n".join(lines),
+            response=format_displayed(
+                displayed,
+                heading="Here are the available appointment times:",
+            ),
             booking_flow=updated,
         )
 
@@ -640,24 +819,24 @@ class BookingConversationService:
                     state = discovery.model_copy(update={"active": True}, deep=True)
                     continued_from_displayed_options = True
 
-            # If the user message contains booking verbs (e.g. "book") or a
-            # full booking intent mentioning "appointment", attempt a
-            # conservative deterministic extraction. If neither is present,
-            # defer to the generic receptionist model.
-            verb_match = re.search(r"\b(book|schedule|make)\b", user_message, flags=re.IGNORECASE)
-            if (
-                not state.active
-                and not self._is_booking_intent(user_message)
-                and not verb_match
-            ):
-                return None
-
             catalog = CatalogService(
                 session,
                 organisation_slug=self._organisation_slug,
                 result_limit=self._result_limit,
             )
             facts = self._extract_turn_facts(user_message, catalog)
+            # If the user message contains booking verbs (e.g. "book"), a
+            # full booking intent mentioning "appointment", or a safely
+            # resolved service/date/time request, collect it. Otherwise defer
+            # to the generic receptionist model.
+            verb_match = re.search(r"\b(book|schedule|make)\b", user_message, flags=re.IGNORECASE)
+            if (
+                not state.active
+                and not self._is_booking_intent(user_message)
+                and not verb_match
+                and facts.service_id is None
+            ):
+                return None
             # If no deterministic facts were found, ask for the service and
             # activate the booking flow so subsequent turns are collected.
             if (
@@ -801,6 +980,18 @@ class BookingConversationService:
             and merged.time_preference != turn_facts.time_preference
         ):
             merged = merged.on_time_preference_change(turn_facts.time_preference)
+
+        if turn_facts.exact_time_minutes is not None:
+            merged = merged.model_copy(
+                update={
+                    "exact_time_minutes": turn_facts.exact_time_minutes,
+                    "displayed_options": [],
+                    "selected_slot": None,
+                    "proposal": None,
+                    "confirmation_state": None,
+                },
+                deep=True,
+            )
 
         # Replace state with merged state for subsequent deterministic flow.
         state = merged
@@ -946,11 +1137,19 @@ class BookingConversationService:
                         time_preference = self._parse_time_preference(token)
                         break
             if time_preference is None:
+                time_preference = self._parse_exact_time_preference(user_message)
+            if time_preference is None:
                 return BookingConversationResult(
                     "Do you prefer morning, afternoon, evening, or any available time?",
                     state,
                 )
             updated = state.on_time_preference_change(time_preference)
+            exact_time = self._parse_exact_time_minutes(user_message)
+            if exact_time is not None:
+                updated = updated.model_copy(
+                    update={"exact_time_minutes": exact_time},
+                    deep=True,
+                )
             return self._display_availability(session, updated)
 
         if state.selected_slot is None:
@@ -996,19 +1195,35 @@ class BookingConversationService:
             return self._create_proposal(session, thread_id, updated)
 
         if state.customer_name is None:
-            try:
-                customer_name = self._customer_name(user_message)
-            except ValueError:
+            customer_name, customer_phone = self._extract_customer_name_and_phone(
+                user_message,
+                state,
+            )
+            if customer_name is None and customer_phone is None:
                 return BookingConversationResult(
                     "What name should I use for this appointment?",
                     state,
                 )
+            if customer_name is None:
+                return BookingConversationResult(
+                    "What name should I use for this appointment?",
+                    state.model_copy(
+                        update={"customer_phone": customer_phone},
+                        deep=True,
+                    ),
+                )
+            updated = state.model_copy(
+                update={
+                    "customer_name": customer_name,
+                    "customer_phone": customer_phone or state.customer_phone,
+                },
+                deep=True,
+            )
+            if updated.customer_phone is not None:
+                return self._create_proposal(session, thread_id, updated)
             return BookingConversationResult(
                 "What phone number should I use for the booking?",
-                state.model_copy(
-                    update={"customer_name": customer_name},
-                    deep=True,
-                ),
+                updated,
             )
 
         if state.customer_phone is None:

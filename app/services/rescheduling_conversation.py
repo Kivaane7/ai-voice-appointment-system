@@ -17,6 +17,12 @@ from app.agent.booking import (
     resolve_displayed_slot_option,
 )
 from app.agent.rescheduling import RescheduleFlowState, RescheduleProposal
+from app.agent.cancellation import (
+    AppointmentCandidateSelectionError,
+    DisplayedAppointmentCandidate,
+    VerifiedAppointment,
+    resolve_displayed_appointment_candidate,
+)
 from app.core.config import get_settings
 from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
@@ -173,6 +179,69 @@ class RescheduleConversationService:
             f"Location: {appointment.location_name or 'Not specified'}"
         )
 
+    def _candidate_from_verified(
+        self,
+        appointment: VerifiedAppointment,
+        *,
+        ordinal: int,
+    ) -> DisplayedAppointmentCandidate:
+        return DisplayedAppointmentCandidate(
+            ordinal=ordinal,
+            organisation_id=appointment.organisation_id,
+            appointment_id=appointment.appointment_id,
+            public_reference=appointment.appointment_reference,
+            service_name=appointment.service_name,
+            staff_name=appointment.staff_name,
+            start_time=appointment.starts_at,
+            end_time=appointment.ends_at,
+            status=appointment.status,
+            location_name=appointment.location_name,
+        )
+
+    def _candidate_response(
+        self,
+        appointments: list[VerifiedAppointment],
+        state: RescheduleFlowState,
+    ) -> RescheduleConversationResult:
+        if len(appointments) == 1:
+            updated = state.model_copy(
+                update={
+                    "appointment_reference": appointments[0].appointment_reference,
+                    "normalized_phone": appointments[0].normalized_phone,
+                    "verified_appointment": appointments[0],
+                    "displayed_appointment_candidates": [],
+                },
+                deep=True,
+            )
+            return RescheduleConversationResult(
+                self._current_summary(updated)
+                + "\nWhat new date would you prefer? You can say tomorrow, "
+                "next Tuesday, or use YYYY-MM-DD.",
+                updated,
+            )
+        candidates = [
+            self._candidate_from_verified(appointment, ordinal=index)
+            for index, appointment in enumerate(appointments, start=1)
+        ]
+        lines = ["I found more than one eligible appointment. Which one should I reschedule?"]
+        for candidate in candidates:
+            lines.append(
+                f"{candidate.ordinal}. {candidate.public_reference} — "
+                f"{candidate.service_name}, "
+                f"{candidate.start_time.strftime('%Y-%m-%d %H:%M')}, "
+                f"{candidate.status}"
+            )
+        return RescheduleConversationResult(
+            "\n".join(lines),
+            state.model_copy(
+                update={
+                    "displayed_appointment_candidates": candidates,
+                    "verified_appointment": None,
+                },
+                deep=True,
+            ),
+        )
+
     def _display_availability(
         self,
         session: Session,
@@ -214,6 +283,45 @@ class RescheduleConversationService:
                 < end_hour
             ]
         generated_at = self._now_factory()
+        def build_displayed(candidate_slots) -> list[DisplayedSlotOption]:
+            return [
+                DisplayedSlotOption(
+                    ordinal=index,
+                    organisation_id=source.organisation_id,
+                    service_id=source.service_id,
+                    service_name=source.service_name,
+                    staff_id=slot.staff_id,
+                    staff_name=slot.staff_name,
+                    location_id=slot.location_id,
+                    location_name=slot.location_name,
+                    start_time=slot.starts_at,
+                    end_time=slot.ends_at,
+                    duration_minutes=int(
+                        (slot.ends_at - slot.starts_at).total_seconds() // 60
+                    ),
+                    generated_at=generated_at,
+                )
+                for index, slot in enumerate(
+                    candidate_slots[: self._result_limit], start=1
+                )
+            ]
+
+        def format_displayed(
+            options: list[DisplayedSlotOption],
+            *,
+            heading: str,
+        ) -> str:
+            lines = [heading]
+            for option in options:
+                location = f" at {option.location_name}" if option.location_name else ""
+                local_start = option.start_time.astimezone(self._timezone)
+                lines.append(
+                    f"{option.ordinal}. {local_start.strftime('%Y-%m-%d %I:%M %p').lstrip('0')} - "
+                    f"{option.staff_name}{location}"
+                )
+            lines.append("Reply with first, second, third, earliest, latest, or the option number.")
+            return "\n".join(lines)
+
         displayed = [
             DisplayedSlotOption(
                 ordinal=index,
@@ -238,6 +346,40 @@ class RescheduleConversationService:
         )
         prefix = self._current_summary(updated) + "\n" if include_current_summary else ""
         if not displayed:
+            if state.time_preference != "any":
+                any_time_displayed = build_displayed(
+                    AvailabilityService(
+                        session,
+                        source.organisation_id,
+                        now_factory=self._now_factory,
+                    ).get_available_slots(
+                        service_id=source.service_id,
+                        requested_date=state.requested_date,
+                        exclude_appointment_id=source.appointment_id,
+                        limit=50,
+                    )
+                )
+                if any_time_displayed:
+                    fallback_state = state.model_copy(
+                        update={
+                            "time_preference": "any",
+                            "displayed_options": any_time_displayed,
+                        },
+                        deep=True,
+                    )
+                    return RescheduleConversationResult(
+                        format_displayed(
+                            any_time_displayed,
+                            heading=(
+                                prefix
+                                + f"There are no matching {state.time_preference} slots for "
+                                f"{source.service_name} on {state.requested_date.isoformat()}.\n"
+                                "The available replacement times on that date are:"
+                            ),
+                        ),
+                        fallback_state,
+                    )
+
             return RescheduleConversationResult(
                 prefix
                 + f"There are no matching {state.time_preference} slots for "
@@ -245,15 +387,13 @@ class RescheduleConversationService:
                 "Please choose another date or time preference.",
                 updated,
             )
-        lines = [prefix + "Here are the available replacement times:"]
-        for option in displayed:
-            location = f" at {option.location_name}" if option.location_name else ""
-            lines.append(
-                f"{option.ordinal}. {option.start_time.strftime('%H:%M')} - "
-                f"{option.staff_name}{location}"
-            )
-        lines.append("Reply with first, second, third, or the option number.")
-        return RescheduleConversationResult("\n".join(lines), updated)
+        return RescheduleConversationResult(
+            format_displayed(
+                displayed,
+                heading=prefix + "Here are the available replacement times:",
+            ),
+            updated,
+        )
 
     def _proposal(
         self,
@@ -327,6 +467,35 @@ class RescheduleConversationService:
                 state,
             )
 
+        verifier = CancellationVerificationService(
+            session,
+            organisation_slug=self._organisation_slug,
+            now_factory=self._now_factory,
+        )
+
+        if state.displayed_appointment_candidates and state.normalized_phone:
+            try:
+                candidate = resolve_displayed_appointment_candidate(
+                    user_message,
+                    state.displayed_appointment_candidates,
+                )
+            except AppointmentCandidateSelectionError:
+                pass
+            else:
+                verified = verifier.verify(
+                    appointment_reference=candidate.public_reference,
+                    normalized_phone=state.normalized_phone,
+                )
+                if verified is not None:
+                    state = state.model_copy(
+                        update={
+                            "appointment_reference": verified.appointment_reference,
+                            "verified_appointment": verified,
+                            "displayed_appointment_candidates": [],
+                        },
+                        deep=True,
+                    )
+
         reference = state.appointment_reference or self._extract_reference(user_message)
         phone = state.normalized_phone or self._extract_phone(user_message)
         parsed_date = self._parse_date(user_message)
@@ -347,8 +516,21 @@ class RescheduleConversationService:
             deep=True,
         )
         if reference is None:
+            if phone is not None:
+                appointments = verifier.find_future_active_by_phone(
+                    normalized_phone=phone,
+                    limit=5,
+                )
+                if not appointments:
+                    return RescheduleConversationResult(
+                        _NEUTRAL_FAILURE
+                        + " Please provide the appointment reference or phone number again.",
+                        RescheduleFlowState(active=True),
+                    )
+                return self._candidate_response(appointments, state)
             return RescheduleConversationResult(
-                "What is the appointment reference?", state
+                "Please provide your appointment reference or the phone number used for the booking.",
+                state,
             )
         if phone is None:
             return RescheduleConversationResult(
@@ -357,11 +539,7 @@ class RescheduleConversationService:
 
         just_verified = state.verified_appointment is None
         if just_verified:
-            verified = CancellationVerificationService(
-                session,
-                organisation_slug=self._organisation_slug,
-                now_factory=self._now_factory,
-            ).verify(
+            verified = verifier.verify(
                 appointment_reference=reference,
                 normalized_phone=phone,
             )

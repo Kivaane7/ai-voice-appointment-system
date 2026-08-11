@@ -80,6 +80,53 @@ class CancellationVerificationService:
             ends_at=appointment.end_time,
         )
 
+    def find_future_active_by_phone(
+        self,
+        *,
+        normalized_phone: str,
+        limit: int = 5,
+    ) -> list[VerifiedAppointment]:
+        """Return bounded tenant-safe future active appointments for a phone."""
+
+        now = self._now_factory()
+        if now.utcoffset() is None:
+            return []
+        rows = self._session.execute(
+            select(Appointment, Customer, Service, Staff, Location)
+            .join(Organisation, Organisation.id == Appointment.organisation_id)
+            .join(Customer, Customer.id == Appointment.customer_id)
+            .join(Service, Service.id == Appointment.service_id)
+            .join(Staff, Staff.id == Appointment.staff_id)
+            .outerjoin(Location, Location.id == Appointment.location_id)
+            .where(
+                Organisation.slug == self._organisation_slug,
+                Customer.phone == normalized_phone,
+                Appointment.status.in_(("PENDING", "CONFIRMED")),
+                Appointment.start_time > now,
+            )
+            .order_by(Appointment.start_time.asc(), Appointment.id.asc())
+            .limit(max(1, min(limit, 10)))
+        ).all()
+        return [
+            VerifiedAppointment(
+                organisation_id=appointment.organisation_id,
+                appointment_id=appointment.id,
+                customer_id=customer.id,
+                service_id=appointment.service_id,
+                staff_id=appointment.staff_id,
+                location_id=appointment.location_id,
+                appointment_reference=appointment.reference,
+                normalized_phone=customer.phone,
+                status=appointment.status,
+                service_name=service.name,
+                staff_name=staff.name,
+                location_name=location.name if location is not None else None,
+                starts_at=appointment.start_time,
+                ends_at=appointment.end_time,
+            )
+            for appointment, customer, service, staff, location in rows
+        ]
+
 
 CancellationResultStatus = Literal[
     "SUCCESS",

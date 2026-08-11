@@ -7,7 +7,14 @@ from app.agent.cancellation import CancellationProposal
 
 CancellationDecision = Literal["CONFIRM", "REJECT", "AMBIGUOUS"]
 
-_CONFIRM = {"yes", "yes please", "confirm cancellation", "cancel it", "proceed"}
+_CONFIRM = {
+    "yes",
+    "yes please",
+    "yes this one",
+    "confirm cancellation",
+    "cancel it",
+    "proceed",
+}
 _REJECT = {"no", "no thanks", "keep it", "dont cancel", "do not cancel"}
 
 
