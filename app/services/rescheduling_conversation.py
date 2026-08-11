@@ -26,7 +26,7 @@ from app.agent.cancellation import (
 from app.core.config import get_settings
 from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
-from app.services.customer_input import CustomerInputError, parse_phone_field
+from app.services.customer_input import CustomerInputError, parse_natural_date, parse_phone_field
 from app.services.customer_input import PhonePolicy, normalize_configured_phone, normalize_public_reference
 from app.services.display_formatting import friendly_date, friendly_time_range
 
@@ -35,15 +35,6 @@ _PHONE_PATTERN = re.compile(
     r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])"
 )
 _NEUTRAL_FAILURE = "I couldn't verify an active appointment using those details."
-_WEEKDAYS = {
-    "monday": 0,
-    "tuesday": 1,
-    "wednesday": 2,
-    "thursday": 3,
-    "friday": 4,
-    "saturday": 5,
-    "sunday": 6,
-}
 
 
 @dataclass(frozen=True)
@@ -126,29 +117,10 @@ class RescheduleConversationService:
 
     def _parse_date(self, message: str) -> date | None:
         normalized = " ".join(message.casefold().strip(" .!?").split())
-        today = self._now_factory().astimezone(self._timezone).date()
-        if re.search(r"\btomorrow\b", normalized):
-            return today + timedelta(days=1)
-        if re.search(r"\btoday\b", normalized):
-            return today
         if re.search(r"\b(?:same|current)\s+date\b", normalized):
             return None
-        iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
-        if iso_match is not None:
-            try:
-                parsed = date.fromisoformat(iso_match.group(1))
-            except ValueError:
-                return None
-            return parsed if parsed >= today else None
-        weekday_match = re.search(
-            r"\bnext\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
-            normalized,
-        )
-        if weekday_match is None:
-            return None
-        target_weekday = _WEEKDAYS[weekday_match.group(1)]
-        days_ahead = (target_weekday - today.weekday()) % 7
-        return today + timedelta(days=days_ahead or 7)
+        today = self._now_factory().astimezone(self._timezone).date()
+        return parse_natural_date(normalized, today=today)
 
     @staticmethod
     def _parse_time_preference(message: str) -> TimePreference | None:
@@ -177,6 +149,16 @@ class RescheduleConversationService:
             or re.search(r"\btell me\b.*\bavailable\s+time\b", normalized)
             or re.search(r"\bshow\b.*\btimes?\b", normalized)
             or re.search(r"\banything available\b", normalized)
+        )
+
+    @staticmethod
+    def _is_other_dates_request(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(r"\b(?:other|different)\s+dates?\b", normalized)
+            or re.search(r"\bshow\b.*\bother\s+dates?\b", normalized)
+            or re.search(r"\bnext\s+available\s+date\b", normalized)
+            or re.search(r"\bwhat\s+else\s+is\s+available\b", normalized)
         )
 
     def _current_summary(self, state: RescheduleFlowState) -> str:
@@ -411,6 +393,93 @@ class RescheduleConversationService:
             updated,
         )
 
+    def _display_next_available_dates(
+        self,
+        session: Session,
+        state: RescheduleFlowState,
+    ) -> RescheduleConversationResult:
+        source = state.verified_appointment
+        if source is None:
+            return RescheduleConversationResult(
+                "Please provide your appointment reference or the phone number used for the booking.",
+                state,
+            )
+        today = self._now_factory().astimezone(self._timezone).date()
+        source_date = source.starts_at.astimezone(self._timezone).date()
+        found = []
+        availability = AvailabilityService(
+            session,
+            source.organisation_id,
+            now_factory=self._now_factory,
+        )
+        for offset in range(0, 21):
+            candidate_date = today + timedelta(days=offset)
+            if candidate_date == source_date:
+                continue
+            slots = availability.get_available_slots(
+                service_id=source.service_id,
+                requested_date=candidate_date,
+                exclude_appointment_id=source.appointment_id,
+                limit=50,
+            )
+            if slots:
+                found.extend(slots)
+            if len(found) >= self._result_limit:
+                break
+
+        generated_at = self._now_factory()
+        displayed = [
+            DisplayedSlotOption(
+                ordinal=index,
+                organisation_id=source.organisation_id,
+                service_id=source.service_id,
+                service_name=source.service_name,
+                staff_id=slot.staff_id,
+                staff_name=slot.staff_name,
+                location_id=slot.location_id,
+                location_name=slot.location_name,
+                start_time=slot.starts_at,
+                end_time=slot.ends_at,
+                duration_minutes=int(
+                    (slot.ends_at - slot.starts_at).total_seconds() // 60
+                ),
+                generated_at=generated_at,
+            )
+            for index, slot in enumerate(found[: self._result_limit], start=1)
+        ]
+        updated = state.model_copy(
+            update={
+                "requested_date": (
+                    displayed[0].start_time.astimezone(self._timezone).date()
+                    if displayed
+                    else state.requested_date
+                ),
+                "time_preference": "any" if displayed else state.time_preference,
+                "displayed_options": displayed,
+                "selected_slot": None,
+                "proposal": None,
+                "confirmation_state": None,
+            },
+            deep=True,
+        )
+        if not displayed:
+            return RescheduleConversationResult(
+                f"I could not find other upcoming dates with availability for {source.service_name}. "
+                "Please choose another date or time preference.",
+                updated,
+            )
+        lines = ["Here are the next available replacement times on other dates:"]
+        for option in displayed:
+            location = f" at {option.location_name}" if option.location_name else ""
+            local_start = option.start_time.astimezone(self._timezone)
+            lines.append(
+                f"{option.ordinal}. {friendly_date(local_start, timezone_name=str(self._timezone))} "
+                f"at {friendly_time_range(option.start_time, option.end_time, timezone_name=str(self._timezone))} - "
+                f"{option.staff_name}{location}"
+            )
+        lines.append("Reply with first, second, third, earliest, latest, or the option number.")
+        return RescheduleConversationResult("\n".join(lines), updated)
+
     def _proposal(
         self,
         *,
@@ -575,6 +644,8 @@ class RescheduleConversationService:
             )
 
         if state.requested_date is None:
+            if self._is_other_dates_request(user_message):
+                return self._display_next_available_dates(session, state)
             return RescheduleConversationResult(
                 self._current_summary(state)
                 + "\nWhat new date would you prefer? You can say tomorrow, "
@@ -599,6 +670,8 @@ class RescheduleConversationService:
                     deep=True,
                 ),
             )
+        if self._is_other_dates_request(user_message):
+            return self._display_next_available_dates(session, state)
         if not state.displayed_options:
             return self._display_availability(
                 session, state, include_current_summary=just_verified

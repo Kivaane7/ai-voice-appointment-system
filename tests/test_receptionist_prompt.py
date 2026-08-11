@@ -31,6 +31,10 @@ def test_receptionist_prompt_contains_role_tools_boundaries_and_examples() -> No
         "Write my university assignment",
         "Tool failure",
         "do not introduce yourself",
+        "Truth hierarchy",
+        "Never contradict a stronger source",
+        "which controlled action to handle first",
+        "say so truthfully",
     )
     for text in required_text:
         assert text in prompt

@@ -39,6 +39,7 @@ from app.services.customer_input import (
     CustomerInputError,
     PhonePolicy,
     normalize_configured_phone,
+    parse_natural_date,
     parse_customer_name_field,
     parse_phone_field,
 )
@@ -216,20 +217,8 @@ class BookingConversationService:
         return None
 
     def _parse_date(self, message: str) -> date | None:
-        normalized = " ".join(message.casefold().strip(" .!?").split())
         today = self._now_factory().astimezone(self._timezone).date()
-        if normalized in {"today", "for today"}:
-            return today
-        if normalized in {"tomorrow", "for tomorrow"}:
-            return today + timedelta(days=1)
-        match = re.fullmatch(r"(?:on\s+)?(\d{4}-\d{2}-\d{2})", normalized)
-        if match is None:
-            return None
-        try:
-            parsed = date.fromisoformat(match.group(1))
-        except ValueError:
-            return None
-        return parsed if parsed >= today else None
+        return parse_natural_date(message, today=today)
 
     @staticmethod
     def _parse_time_preference(message: str) -> TimePreference | None:
@@ -339,9 +328,7 @@ class BookingConversationService:
         normalized = message.strip().rstrip(".!?")
         # find explicit date tokens (today, tomorrow, or YYYY-MM-DD)
         date_candidate = None
-        date_match = re.search(r"\b(today|tomorrow|\d{4}-\d{2}-\d{2})\b", normalized, flags=re.IGNORECASE)
-        if date_match:
-            date_candidate = self._parse_date(date_match.group(1))
+        date_candidate = self._parse_date(normalized)
 
         # find time preference anywhere
         time_pref = None

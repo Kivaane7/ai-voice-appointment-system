@@ -3,12 +3,132 @@
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 from collections.abc import Callable
 from dataclasses import dataclass
 
 
 class CustomerInputError(ValueError):
     """Raised when customer-supplied field text is unsafe or invalid."""
+
+
+_WEEKDAYS = {
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
+}
+_MONTHS = {
+    "january": 1,
+    "jan": 1,
+    "february": 2,
+    "feb": 2,
+    "march": 3,
+    "mar": 3,
+    "april": 4,
+    "apr": 4,
+    "may": 5,
+    "june": 6,
+    "jun": 6,
+    "july": 7,
+    "jul": 7,
+    "august": 8,
+    "aug": 8,
+    "september": 9,
+    "sep": 9,
+    "sept": 9,
+    "october": 10,
+    "oct": 10,
+    "november": 11,
+    "nov": 11,
+    "december": 12,
+    "dec": 12,
+}
+
+
+def _future_month_day(*, day: int, month: int, today: date) -> date | None:
+    """Resolve a month/day expression to the next non-past calendar date."""
+
+    try:
+        parsed = date(today.year, month, day)
+    except ValueError:
+        return None
+    if parsed < today:
+        try:
+            parsed = date(today.year + 1, month, day)
+        except ValueError:
+            return None
+    return parsed
+
+
+def parse_natural_date(value: str, *, today: date) -> date | None:
+    """Parse bounded appointment-date language using the business-local date.
+
+    This intentionally handles common receptionist phrases only. It does not
+    guess vague expressions such as "soon" or "later".
+    """
+
+    normalized = " ".join(value.casefold().strip(" .!?").split())
+    if not normalized:
+        return None
+    if re.search(r"\bday\s+after\s+tomorrow\b", normalized):
+        return today + timedelta(days=2)
+    if re.search(r"\btomorrow\b", normalized):
+        return today + timedelta(days=1)
+    if re.search(r"\btoday\b", normalized):
+        return today
+
+    iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
+    if iso_match is not None:
+        try:
+            parsed = date.fromisoformat(iso_match.group(1))
+        except ValueError:
+            return None
+        return parsed if parsed >= today else None
+
+    weekday_match = re.search(
+        r"\b(this|next)\s+"
+        r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+        normalized,
+    )
+    if weekday_match is not None:
+        modifier = weekday_match.group(1)
+        target_weekday = _WEEKDAYS[weekday_match.group(2)]
+        days_ahead = (target_weekday - today.weekday()) % 7
+        if modifier == "next":
+            days_ahead = days_ahead or 7
+        return today + timedelta(days=days_ahead)
+
+    day_month_match = re.search(
+        r"\b(\d{1,2})(?:st|nd|rd|th)?(?:\s+th)?(?:\s+of)?\s+"
+        r"(january|jan|february|feb|march|mar|april|apr|may|june|jun|"
+        r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
+        r"december|dec)\b",
+        normalized,
+    )
+    if day_month_match is not None:
+        return _future_month_day(
+            day=int(day_month_match.group(1)),
+            month=_MONTHS[day_month_match.group(2)],
+            today=today,
+        )
+
+    month_day_match = re.search(
+        r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|"
+        r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
+        r"december|dec)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+        normalized,
+    )
+    if month_day_match is not None:
+        return _future_month_day(
+            day=int(month_day_match.group(2)),
+            month=_MONTHS[month_day_match.group(1)],
+            today=today,
+        )
+    return None
 
 
 @dataclass(frozen=True)

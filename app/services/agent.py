@@ -150,6 +150,69 @@ class ConversationAgentService:
         return None
 
     @staticmethod
+    def _explicit_operation_intents(message: str) -> set[str]:
+        normalized = " ".join(message.casefold().split())
+        intents: set[str] = set()
+        if (
+            re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
+            or re.search(r"\b(cancel|cancellation)\b.*\bbooking\b", normalized)
+            or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
+            or re.search(r"\bcancel\b\s+apt-", normalized)
+        ):
+            intents.add("CANCEL")
+        if re.search(r"\b(reschedule|rescheduling)\b", normalized) or re.search(
+            r"\bmove\b.*(?:\bappointment\b|\bapt-)", normalized
+        ):
+            intents.add("RESCHEDULE")
+        if (
+            re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
+            or re.search(r"\bbook\s+(?:another|new)\b", normalized)
+        ):
+            intents.add("BOOK")
+        return intents
+
+    @staticmethod
+    def _conflicting_mutation_response(message: str) -> str | None:
+        intents = ConversationAgentService._explicit_operation_intents(message)
+        if len(intents) < 2:
+            return None
+        labels = {
+            "BOOK": "creating a new booking",
+            "CANCEL": "cancelling the existing appointment",
+            "RESCHEDULE": "rescheduling the existing appointment",
+        }
+        ordered = [
+            labels[intent]
+            for intent in ("CANCEL", "RESCHEDULE", "BOOK")
+            if intent in intents
+        ]
+        if len(ordered) == 2:
+            choices = f"{ordered[0]} or {ordered[1]}"
+        else:
+            choices = ", ".join(ordered[:-1]) + f", or {ordered[-1]}"
+        return (
+            "I can help with those appointment changes, but I should handle "
+            f"one controlled action at a time. Which would you like to do first: {choices}?"
+        )
+
+    @staticmethod
+    def _human_handoff_response(message: str) -> str | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if not re.search(
+            r"\b(speak|talk)\s+to\s+(?:a\s+)?(?:person|human|someone|receptionist)\b"
+            r"|\b(?:human|real person|front desk|receptionist)\b",
+            normalized,
+        ):
+            return None
+        return (
+            "I can't transfer you to a person from this demo chat yet. "
+            "I can keep helping here with services, availability, booking, "
+            "cancellation, or rescheduling."
+        )
+
+    @staticmethod
     def _completed_followup_response(
         message: str,
         last_result: object,
@@ -605,15 +668,21 @@ class ConversationAgentService:
                     user_message,
                     snapshot_values.get("last_operation_result"),
                 )
+                deterministic_response = (
+                    self._conflicting_mutation_response(user_message)
+                    or self._human_handoff_response(user_message)
+                )
                 graph_input: dict[str, object] = {
                     "history": history,
                     "user_message": user_message,
                     "include_introduction": include_introduction,
                 }
-                if followup_response is not None:
+                if followup_response is not None or deterministic_response is not None:
                     graph_input.update(
                         {
-                            "application_response": followup_response,
+                            "application_response": (
+                                followup_response or deterministic_response
+                            ),
                             "booking_events": [],
                             "cancellation_events": [],
                             "reschedule_events": [],

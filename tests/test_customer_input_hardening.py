@@ -1,6 +1,6 @@
 """Focused tests for customer input and appointment-context hardening."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -26,9 +26,11 @@ from app.agent.rescheduling import RescheduleFlowState
 from app.services.booking import BookingResult
 from app.services.customer_input import (
     CustomerInputError,
+    parse_natural_date,
     parse_customer_name_field,
     parse_phone_field,
 )
+from app.services.agent import ConversationAgentService
 
 FIXED_NOW = datetime(2026, 8, 10, 0, 0, tzinfo=timezone.utc)
 SLOT_START = datetime(2026, 8, 11, 4, 30, tzinfo=timezone.utc)
@@ -66,6 +68,58 @@ def lk_phone_policy(value: str) -> str:
     if candidate.startswith("0") and len(candidate) == 10 and candidate.isdigit():
         return f"+94{candidate[1:]}"
     raise ValueError("invalid phone")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("today", date(2026, 8, 10)),
+        ("tomorrow", date(2026, 8, 11)),
+        ("day after tomorrow", date(2026, 8, 12)),
+        ("next Monday", date(2026, 8, 17)),
+        ("this Friday", date(2026, 8, 14)),
+        ("11 August", date(2026, 8, 11)),
+        ("11th August", date(2026, 8, 11)),
+        ("11 th August", date(2026, 8, 11)),
+        ("11th of August", date(2026, 8, 11)),
+        ("August 11", date(2026, 8, 11)),
+        ("August 11th", date(2026, 8, 11)),
+    ],
+)
+def test_natural_date_parser_uses_business_local_today(raw, expected) -> None:
+    assert parse_natural_date(raw, today=date(2026, 8, 10)) == expected
+
+
+def test_natural_date_parser_rejects_past_iso_without_guessing() -> None:
+    assert parse_natural_date("2026-08-09", today=date(2026, 8, 10)) is None
+
+
+def test_conflicting_mutation_sentence_requires_one_action_choice() -> None:
+    response = ConversationAgentService._conflicting_mutation_response(
+        "Cancel my appointment and book another one."
+    )
+
+    assert response is not None
+    assert "one controlled action at a time" in response
+    assert "cancelling the existing appointment" in response
+    assert "creating a new booking" in response
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I want to speak to a person",
+        "front desk please",
+        "can I talk to a real person?",
+        "human",
+    ],
+)
+def test_human_handoff_is_truthful_for_demo(message) -> None:
+    response = ConversationAgentService._human_handoff_response(message)
+
+    assert response is not None
+    assert "can't transfer" in response
+    assert "demo chat" in response
 
 
 @pytest.mark.parametrize(
