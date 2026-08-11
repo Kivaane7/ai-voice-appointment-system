@@ -6,6 +6,7 @@ from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from alembic import command
 from alembic.config import Config
@@ -231,6 +232,56 @@ def complete_pending(service, factory, *, first_message="I want to reschedule my
         "availability": availability,
         "pending": pending,
     }
+
+
+def test_same_date_reschedule_can_fall_back_to_available_times(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    graph, service = runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to reschedule my appointment.", session=session)
+        reference = service.respond(
+            f"Reference: {SOURCE_REFERENCE}.",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        phone = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        evening = service.respond(
+            "same date evening time",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        fallback = service.respond(
+            "tell me available time",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert intent.response == "What is the appointment reference?"
+    assert reference.response == "What phone number was used for the appointment?"
+    assert "I verified your current appointment" in phone.response
+    assert "What new date" in phone.response
+    assert "What new date" not in evening.response
+    assert (
+        "available replacement times" in evening.response
+        or "no matching evening slots" in evening.response.casefold()
+    )
+    assert "available replacement times" in fallback.response
+
+    snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+    state = RescheduleFlowState.model_validate(snapshot.values["reschedule_flow"])
+    assert state.appointment_reference == SOURCE_REFERENCE
+    assert state.verified_appointment is not None
+    assert state.requested_date == state.verified_appointment.starts_at.astimezone(
+        ZoneInfo(settings.demo_business_timezone)
+    ).date()
+    assert state.time_preference == "any"
+    assert state.displayed_options
 
 
 @pytest.mark.parametrize(

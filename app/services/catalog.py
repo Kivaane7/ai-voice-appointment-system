@@ -136,6 +136,29 @@ class CatalogService:
             for service in services
         ]
 
+    def list_booking_service_options(self) -> list[BookingServiceSelection]:
+        """Return active services with trusted IDs in display order."""
+
+        organisation = self._organisation()
+        services = self._session.scalars(
+            select(Service)
+            .where(
+                Service.organisation_id == organisation.id,
+                Service.is_active.is_(True),
+            )
+            .order_by(Service.name, Service.id)
+            .limit(self._result_limit)
+        ).all()
+        return [
+            BookingServiceSelection(
+                organisation_id=organisation.id,
+                service_id=service.id,
+                service_name=service.name,
+                duration_minutes=service.duration_minutes,
+            )
+            for service in services
+        ]
+
     def _resolve_service(self, term: str) -> tuple[Organisation, Service]:
         normalized = term.strip()
         if not normalized:

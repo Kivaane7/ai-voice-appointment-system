@@ -414,6 +414,30 @@ def test_hitl_keeps_db_unchanged_until_yes_and_yes_cannot_repeat_write(
         ) == 1
 
 
+def test_cancellation_accepts_reference_with_trailing_punctuation(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    _, service = cancellation_runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to cancel my appointment.", session=session)
+        reference = service.respond(
+            f"Reference: {TEST_REFERENCE}.",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        proposal = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert intent.response == "What is the appointment reference?"
+    assert reference.response == "What phone number was used for the appointment?"
+    assert "Please confirm this appointment cancellation" in proposal.response
+    assert TEST_REFERENCE in proposal.response
+
+
 def test_no_rejects_cancellation_without_write(cancellation_database) -> None:
     settings, factory = cancellation_database
     _, service = cancellation_runtime(settings, factory)

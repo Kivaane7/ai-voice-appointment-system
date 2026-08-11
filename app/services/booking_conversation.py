@@ -12,13 +12,18 @@ from sqlalchemy.orm import Session
 from app.agent.booking import (
     BookingFlowState,
     BookingProposal,
+    CandidateSelectionError,
     CustomerDraft,
+    DisplayedDateOption,
+    DisplayedServiceOption,
     DisplayedSlotOption,
     SelectedSlot,
     SlotSelectionError,
     TimePreference,
     normalize_customer_name,
     normalize_customer_phone,
+    resolve_displayed_date_option,
+    resolve_displayed_service_option,
     resolve_displayed_slot_option,
 )
 from app.agent.confirmation import parse_confirmation_decision
@@ -30,7 +35,13 @@ from app.services.catalog import (
     ServiceNotFoundError,
 )
 from app.services.customer_identity import CustomerIdentityService
-from app.services.customer_input import CustomerInputError, parse_customer_name_field, parse_phone_field
+from app.services.customer_input import (
+    CustomerInputError,
+    PhonePolicy,
+    normalize_configured_phone,
+    parse_customer_name_field,
+    parse_phone_field,
+)
 
 
 @dataclass(frozen=True)
@@ -105,6 +116,40 @@ class BookingConversationService:
         lines.append("Which service would you like to book?")
         return "\n".join(lines)
 
+    def _display_service_catalog(
+        self,
+        catalog: CatalogService,
+        state: BookingFlowState,
+    ) -> BookingConversationResult:
+        services = catalog.list_booking_service_options()
+        if not services:
+            return BookingConversationResult(
+                "No active services are available at the moment.",
+                state.model_copy(update={"displayed_service_options": []}, deep=True),
+            )
+        displayed = [
+            DisplayedServiceOption(
+                ordinal=index,
+                organisation_id=service.organisation_id,
+                service_id=service.service_id,
+                service_name=service.service_name,
+                duration_minutes=service.duration_minutes,
+            )
+            for index, service in enumerate(services, start=1)
+        ]
+        lines = ["Here are the services currently available:"]
+        for option in displayed:
+            lines.append(
+                f"{option.ordinal}. {option.service_name} "
+                f"({option.duration_minutes} minutes)"
+            )
+        lines.append("Which service would you like to book?")
+        updated = state.model_copy(
+            update={"active": True, "displayed_service_options": displayed},
+            deep=True,
+        )
+        return BookingConversationResult("\n".join(lines), updated)
+
     @dataclass(frozen=True)
     class BookingTurnFacts:
         """Small structured facts extracted from one customer turn.
@@ -169,6 +214,76 @@ class BookingConversationService:
             "any available time": "any",
         }
         return aliases.get(normalized)
+
+    @staticmethod
+    def _is_available_dates_request(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(r"\b(?:what|which|show|list|next)\b.*\bdates?\b.*\bavailable\b", normalized)
+            or re.search(r"\bavailable\s+dates?\b", normalized)
+        )
+
+    @staticmethod
+    def _is_available_times_request(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(r"\b(?:available|any)\s+times?\b", normalized)
+            or re.search(r"\btell me\b.*\bavailable\s+time\b", normalized)
+            or re.search(r"\bshow\b.*\btimes?\b", normalized)
+            or re.search(r"\banything available\b", normalized)
+        )
+
+    def _format_date(self, selected_date: date) -> str:
+        return selected_date.strftime("%A, %d %B %Y").replace(" 0", " ")
+
+    def _display_available_dates(
+        self,
+        session: Session,
+        state: BookingFlowState,
+    ) -> BookingConversationResult:
+        if state.organisation_id is None or state.service_id is None or state.service_name is None:
+            return BookingConversationResult(
+                "Which service would you like to check dates for?",
+                state,
+            )
+        today = self._now_factory().astimezone(self._timezone).date()
+        found: list[DisplayedDateOption] = []
+        for offset in range(0, 21):
+            candidate = today + timedelta(days=offset)
+            slots = AvailabilityService(
+                session,
+                state.organisation_id,
+                now_factory=self._now_factory,
+            ).get_available_slots(
+                service_id=state.service_id,
+                requested_date=candidate,
+                staff_id=state.staff_id,
+                limit=1,
+            )
+            if slots:
+                found.append(
+                    DisplayedDateOption(
+                        ordinal=len(found) + 1,
+                        selected_date=candidate,
+                    )
+                )
+            if len(found) >= min(self._result_limit, 5):
+                break
+        updated = state.model_copy(
+            update={"displayed_date_options": found, "displayed_options": []},
+            deep=True,
+        )
+        if not found:
+            return BookingConversationResult(
+                f"I could not find upcoming dates with availability for {state.service_name}. "
+                "Please try another service or date.",
+                updated,
+            )
+        lines = [f"The next dates with availability for {state.service_name} are:"]
+        for option in found:
+            lines.append(f"{option.ordinal}. {self._format_date(option.selected_date)}")
+        lines.append("Which date works for you?")
+        return BookingConversationResult("\n".join(lines), updated)
 
     def _extract_turn_facts(self, message: str, catalog: CatalogService) -> BookingTurnFacts:
         """Extract deterministically-validated candidate facts from the message.
@@ -251,56 +366,18 @@ class BookingConversationService:
         if not text:
             raise ValueError("empty")
 
-        # reuse the generic normalizer to strip separators and convert 00 -> +
-        from app.agent.booking import normalize_customer_phone as _generic
-        cleaned = None
-        try:
-            cleaned = _generic(text)
-        except ValueError:
-            # generic normalizer rejected; still apply demo-specific checks below
-            cleaned = text
-
-        # Tenant demo policy: if this booking service is for the configured demo
-        # organisation and a demo region is set to 'LK', accept Sri Lanka local
-        # mobile numbers like 0771234567 and normalize to +94 canonical form.
         from app.core.config import get_settings
 
         settings = get_settings()
-        if settings.demo_phone_region == "LK" and settings.demo_organisation_slug == self._organisation_slug:
-            candidate = cleaned
-            # strip separators again conservatively
-            for sep in (" ", "\t", "\r", "\n", "-", "(", ")", "."):
-                candidate = candidate.replace(sep, "")
-            if candidate.startswith("00"):
-                candidate = f"+{candidate[2:]}"
-
-            if candidate.startswith("+"):
-                digits = candidate[1:]
-                if not digits.isdigit():
-                    raise ValueError("invalid chars")
-                # Sri Lanka international form: +94 followed by 9 national digits
-                if digits.startswith("94") and len(digits) == 11:
-                    return f"+{digits}"
-                # accept other explicit international numbers using generic bounds
-                if 7 <= len(digits) <= 15:
-                    return f"+{digits}"
-                raise ValueError("invalid length")
-
-            # local form: expect 10 digits starting with 0, e.g. 0771234567
-            if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
-                # canonicalize to +94...
-                return f"+94{candidate[1:]}"
-            if candidate.isdigit() and len(candidate) == 11 and candidate.startswith("94"):
-                return f"+{candidate}"
-
-            # fall back to raising; do not invent country codes
-            raise ValueError("invalid demo local phone")
-
-        # Default: return generic cleaned normalization (may raise earlier)
-        if isinstance(cleaned, str):
-            # ensure generic normalizer already validated it
-            return cleaned
-        raise ValueError("invalid phone")
+        return normalize_configured_phone(
+            text,
+            generic_normalize=normalize_customer_phone,
+            policy=PhonePolicy(
+                demo_phone_region=settings.demo_phone_region,
+                demo_organisation_slug=settings.demo_organisation_slug,
+                organisation_slug=self._organisation_slug,
+            ),
+        )
 
     @staticmethod
     def _customer_name(message: str) -> str:
@@ -551,14 +628,17 @@ class BookingConversationService:
                 )
 
             if self._looks_like_slot_selection(user_message):
-                if not discovery.displayed_options:
+                if discovery.displayed_service_options:
+                    state = discovery.model_copy(update={"active": True}, deep=True)
+                elif not discovery.displayed_options:
                     return BookingConversationResult(
                         "I do not have a current displayed availability list to select from. "
                         "Please check availability first.",
                         state,
                     )
-                state = discovery.model_copy(update={"active": True}, deep=True)
-                continued_from_displayed_options = True
+                else:
+                    state = discovery.model_copy(update={"active": True}, deep=True)
+                    continued_from_displayed_options = True
 
             # If the user message contains booking verbs (e.g. "book") or a
             # full booking intent mentioning "appointment", attempt a
@@ -600,7 +680,7 @@ class BookingConversationService:
         )
         if self._is_service_catalog_request(user_message):
             try:
-                response = self._format_service_catalog(catalog)
+                return self._display_service_catalog(catalog, state)
             except CatalogLookupError:
                 response = "The service catalog could not be checked right now."
             return BookingConversationResult(response, state)
@@ -725,7 +805,46 @@ class BookingConversationService:
         # Replace state with merged state for subsequent deterministic flow.
         state = merged
 
+        if state.displayed_service_options:
+            try:
+                selected_service = resolve_displayed_service_option(
+                    user_message.strip().rstrip(".!?"),
+                    state.displayed_service_options,
+                )
+            except CandidateSelectionError:
+                if self._looks_like_slot_selection(user_message):
+                    count = len(state.displayed_service_options)
+                    return BookingConversationResult(
+                        f"I only showed {count} services. Please choose 1 through {count}, "
+                        "or type the service name.",
+                        state,
+                    )
+            else:
+                updated = state.on_service_change(
+                    service_id=selected_service.service_id,
+                    service_name=selected_service.service_name,
+                ).model_copy(
+                    update={
+                        "active": True,
+                        "organisation_id": selected_service.organisation_id,
+                        "displayed_service_options": [],
+                    },
+                    deep=True,
+                )
+                return BookingConversationResult(
+                    f"What date would you prefer for {selected_service.service_name}?",
+                    updated,
+                )
+
         if state.service_id is None:
+            if self._is_available_dates_request(user_message):
+                return BookingConversationResult(
+                    "Which service would you like to check dates for?",
+                    state.model_copy(
+                        update={"active": True, "displayed_service_options": []},
+                        deep=True,
+                    ),
+                )
             try:
                 selected_service = catalog.resolve_service_for_booking(
                     user_message.strip().rstrip(".!?")
@@ -756,6 +875,28 @@ class BookingConversationService:
             )
 
         if state.date_preference is None:
+            if self._is_available_dates_request(user_message):
+                return self._display_available_dates(session, state)
+            if state.displayed_date_options:
+                try:
+                    selected_date = resolve_displayed_date_option(
+                        user_message.strip().rstrip(".!?"),
+                        state.displayed_date_options,
+                    ).selected_date
+                except CandidateSelectionError:
+                    if self._looks_like_slot_selection(user_message):
+                        count = len(state.displayed_date_options)
+                        return BookingConversationResult(
+                            f"I only showed {count} dates. Please choose 1 through {count}, "
+                            "or type a date like tomorrow.",
+                            state,
+                        )
+                else:
+                    updated = state.on_date_change(selected_date)
+                    return BookingConversationResult(
+                        "Do you prefer morning, afternoon, evening, or any available time?",
+                        updated,
+                    )
             requested_date = self._parse_date(user_message)
             if requested_date is None:
                 if state.service_name:
@@ -771,6 +912,18 @@ class BookingConversationService:
             return BookingConversationResult(
                 "Do you prefer morning, afternoon, evening, or any available time?",
                 updated,
+            )
+
+        if self._is_available_dates_request(user_message):
+            return self._display_available_dates(session, state)
+
+        if (
+            self._is_available_times_request(user_message)
+            and state.date_preference is not None
+        ):
+            return self._display_availability(
+                session,
+                state.on_time_preference_change("any"),
             )
 
         if state.time_preference is None or not state.displayed_options:

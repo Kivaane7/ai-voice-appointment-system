@@ -165,10 +165,11 @@ def test_confirmation_payload_is_exact_and_customer_safe() -> None:
         "date": "2030-01-03",
         "starts_at": "2030-01-03T09:30:00+00:00",
         "ends_at": "2030-01-03T10:00:00+00:00",
-        "duration_minutes": 30,
-        "location": "Main Office",
-        "customer_name": "Kivaane",
-    }
+            "duration_minutes": 30,
+            "location": "Main Office",
+            "customer_name": "Kivaane",
+            "customer_phone": "+94771234567",
+        }
     serialized = str(payload).casefold()
     assert "customer_id" not in serialized
     assert "staff_id" not in serialized

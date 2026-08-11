@@ -11,7 +11,13 @@ from app.agent.booking import normalize_customer_phone
 from app.agent.cancellation import CancellationFlowState, CancellationProposal
 from app.core.config import get_settings
 from app.services.cancellation import CancellationVerificationService
-from app.services.customer_input import CustomerInputError, parse_phone_field
+from app.services.customer_input import (
+    CustomerInputError,
+    PhonePolicy,
+    normalize_configured_phone,
+    normalize_public_reference,
+    parse_phone_field,
+)
 
 _REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
 _PHONE_PATTERN = re.compile(
@@ -50,8 +56,10 @@ class CancellationConversationService:
 
     @staticmethod
     def _extract_reference(message: str) -> str | None:
-        match = _REFERENCE_PATTERN.search(message)
-        return match.group(0).upper() if match is not None else None
+        try:
+            return normalize_public_reference(message)
+        except CustomerInputError:
+            return None
 
     @staticmethod
     def _extract_phone(message: str) -> str | None:
@@ -67,17 +75,16 @@ class CancellationConversationService:
 
     @staticmethod
     def _normalize_verification_phone(value: str) -> str:
-        normalized = normalize_customer_phone(value)
         settings = get_settings()
-        if settings.demo_phone_region == "LK":
-            candidate = normalized
-            if candidate.startswith("+94") and len(candidate[1:]) == 11:
-                return candidate
-            if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
-                return f"+94{candidate[1:]}"
-            if candidate.isdigit() and len(candidate) == 11 and candidate.startswith("94"):
-                return f"+{candidate}"
-        return normalized
+        return normalize_configured_phone(
+            value,
+            generic_normalize=normalize_customer_phone,
+            policy=PhonePolicy(
+                demo_phone_region=settings.demo_phone_region,
+                demo_organisation_slug=settings.demo_organisation_slug,
+                organisation_slug=settings.demo_organisation_slug,
+            ),
+        )
 
     def process(
         self,

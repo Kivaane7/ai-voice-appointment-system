@@ -21,6 +21,7 @@ from app.core.config import get_settings
 from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
 from app.services.customer_input import CustomerInputError, parse_phone_field
+from app.services.customer_input import PhonePolicy, normalize_configured_phone, normalize_public_reference
 
 _REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
 _PHONE_PATTERN = re.compile(
@@ -71,8 +72,10 @@ class RescheduleConversationService:
 
     @staticmethod
     def _extract_reference(message: str) -> str | None:
-        match = _REFERENCE_PATTERN.search(message)
-        return match.group(0).upper() if match is not None else None
+        try:
+            return normalize_public_reference(message)
+        except CustomerInputError:
+            return None
 
     @staticmethod
     def _extract_phone(message: str) -> str | None:
@@ -88,17 +91,16 @@ class RescheduleConversationService:
 
     @staticmethod
     def _normalize_verification_phone(value: str) -> str:
-        normalized = normalize_customer_phone(value)
         settings = get_settings()
-        if settings.demo_phone_region == "LK":
-            candidate = normalized
-            if candidate.startswith("+94") and len(candidate[1:]) == 11:
-                return candidate
-            if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
-                return f"+94{candidate[1:]}"
-            if candidate.isdigit() and len(candidate) == 11 and candidate.startswith("94"):
-                return f"+{candidate}"
-        return normalized
+        return normalize_configured_phone(
+            value,
+            generic_normalize=normalize_customer_phone,
+            policy=PhonePolicy(
+                demo_phone_region=settings.demo_phone_region,
+                demo_organisation_slug=settings.demo_organisation_slug,
+                organisation_slug=settings.demo_organisation_slug,
+            ),
+        )
 
     def _parse_date(self, message: str) -> date | None:
         normalized = " ".join(message.casefold().strip(" .!?").split())
@@ -107,6 +109,8 @@ class RescheduleConversationService:
             return today + timedelta(days=1)
         if re.search(r"\btoday\b", normalized):
             return today
+        if re.search(r"\b(?:same|current)\s+date\b", normalized):
+            return None
         iso_match = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", normalized)
         if iso_match is not None:
             try:
@@ -137,6 +141,21 @@ class RescheduleConversationService:
         if normalized == "any":
             return "any"
         return None
+
+    @staticmethod
+    def _uses_same_date(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(re.search(r"\b(?:same|current)\s+date\b", normalized))
+
+    @staticmethod
+    def _is_available_times_request(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(r"\b(?:available|any)\s+times?\b", normalized)
+            or re.search(r"\btell me\b.*\bavailable\s+time\b", normalized)
+            or re.search(r"\bshow\b.*\btimes?\b", normalized)
+            or re.search(r"\banything available\b", normalized)
+        )
 
     @staticmethod
     def _current_summary(state: RescheduleFlowState) -> str:
@@ -312,6 +331,10 @@ class RescheduleConversationService:
         phone = state.normalized_phone or self._extract_phone(user_message)
         parsed_date = self._parse_date(user_message)
         parsed_time = self._parse_time_preference(user_message)
+        if parsed_date is None and self._uses_same_date(user_message):
+            source = state.verified_appointment
+            if source is not None:
+                parsed_date = source.starts_at.astimezone(self._timezone).date()
         requested_date = parsed_date or state.requested_date
         time_preference = parsed_time or state.time_preference
         state = state.model_copy(
@@ -365,6 +388,17 @@ class RescheduleConversationService:
                 prefix
                 + "Do you prefer morning, afternoon, evening, or any available time?",
                 state,
+            )
+        if (
+            self._is_available_times_request(user_message)
+            and state.requested_date is not None
+        ):
+            return self._display_availability(
+                session,
+                state.model_copy(
+                    update={"time_preference": "any", "displayed_options": []},
+                    deep=True,
+                ),
             )
         if not state.displayed_options:
             return self._display_availability(

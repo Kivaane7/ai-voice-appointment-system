@@ -11,6 +11,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.agent.booking import normalize_customer_phone
+from app.services.customer_input import normalize_public_reference
 
 
 class AppointmentLookupRequest(BaseModel):
@@ -23,10 +24,7 @@ class AppointmentLookupRequest(BaseModel):
     @field_validator("appointment_reference")
     @classmethod
     def normalize_reference(cls, value: str) -> str:
-        normalized = value.strip().upper()
-        if not normalized.startswith("APT-"):
-            raise ValueError("Appointment reference is invalid.")
-        return normalized
+        return normalize_public_reference(value)
 
     @field_validator("normalized_phone")
     @classmethod

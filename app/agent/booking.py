@@ -157,6 +157,95 @@ class DisplayedSlotOption(BaseModel):
         return sha256(f"booking-slot-v1|{canonical}".encode("utf-8")).hexdigest()
 
 
+class DisplayedServiceOption(BaseModel):
+    """One active service option shown to the customer."""
+
+    ordinal: int = Field(ge=1)
+    organisation_id: int
+    service_id: int
+    service_name: str
+    duration_minutes: int = Field(gt=0)
+
+    @field_validator("service_name")
+    @classmethod
+    def required_service_name(cls, value: str) -> str:
+        return _non_empty(value, "service_name")
+
+
+class DisplayedDateOption(BaseModel):
+    """One available date option shown to the customer."""
+
+    ordinal: int = Field(ge=1)
+    selected_date: date
+
+
+class CandidateSelectionError(ValueError):
+    """Raised when a displayed candidate selection is unsafe."""
+
+
+def _resolve_ordinal(
+    customer_choice: str,
+    *,
+    max_ordinal: int,
+    noun: str,
+) -> int:
+    normalized = " ".join(re.findall(r"[a-z0-9]+", customer_choice.casefold()))
+    explicit_ordinals = {
+        token_ordinal
+        for token, token_ordinal in _ORDINALS.items()
+        if re.search(rf"\b{re.escape(token)}\b", normalized)
+    }
+    for numeric in re.findall(
+        rf"\b(?:option|{noun}|number)?\s*(\d+)(?:st|nd|rd|th)?\b",
+        normalized,
+    ):
+        explicit_ordinals.add(int(numeric))
+    if len(explicit_ordinals) != 1:
+        raise CandidateSelectionError("The selection was not recognized.")
+    ordinal = explicit_ordinals.pop()
+    if ordinal < 1 or ordinal > max_ordinal:
+        raise CandidateSelectionError("The selected option is out of range.")
+    return ordinal
+
+
+def resolve_displayed_service_option(
+    customer_choice: str,
+    displayed_services: list[DisplayedServiceOption],
+) -> DisplayedServiceOption:
+    """Resolve a customer-visible service ordinal to trusted service identity."""
+
+    if not displayed_services:
+        raise CandidateSelectionError("No displayed service options are available.")
+    ordinal = _resolve_ordinal(
+        customer_choice,
+        max_ordinal=max(option.ordinal for option in displayed_services),
+        noun="service",
+    )
+    matches = [option for option in displayed_services if option.ordinal == ordinal]
+    if len(matches) != 1:
+        raise CandidateSelectionError("The selected service is ambiguous.")
+    return matches[0]
+
+
+def resolve_displayed_date_option(
+    customer_choice: str,
+    displayed_dates: list[DisplayedDateOption],
+) -> DisplayedDateOption:
+    """Resolve a customer-visible date ordinal to a trusted date option."""
+
+    if not displayed_dates:
+        raise CandidateSelectionError("No displayed date options are available.")
+    ordinal = _resolve_ordinal(
+        customer_choice,
+        max_ordinal=max(option.ordinal for option in displayed_dates),
+        noun="date",
+    )
+    matches = [option for option in displayed_dates if option.ordinal == ordinal]
+    if len(matches) != 1:
+        raise CandidateSelectionError("The selected date is ambiguous.")
+    return matches[0]
+
+
 class SelectedSlot(BaseModel):
     """One exact slot selected from displayed server-owned options."""
 
@@ -397,6 +486,10 @@ class BookingFlowState(BaseModel):
     staff_name: str | None = None
     date_preference: date | None = None
     time_preference: TimePreference | None = None
+    displayed_service_options: list[DisplayedServiceOption] = Field(
+        default_factory=list
+    )
+    displayed_date_options: list[DisplayedDateOption] = Field(default_factory=list)
     displayed_options: list[DisplayedSlotOption] = Field(default_factory=list)
     selected_slot: SelectedSlot | None = None
     proposal: BookingProposal | None = None
@@ -421,6 +514,8 @@ class BookingFlowState(BaseModel):
                 "staff_name": None,
                 "date_preference": None,
                 "time_preference": None,
+                "displayed_service_options": [],
+                "displayed_date_options": [],
                 "displayed_options": [],
                 "selected_slot": None,
                 "proposal": None,
@@ -436,6 +531,7 @@ class BookingFlowState(BaseModel):
             update={
                 "date_preference": selected_date,
                 "displayed_options": [],
+                "displayed_date_options": [],
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,
@@ -453,6 +549,7 @@ class BookingFlowState(BaseModel):
             update={
                 "time_preference": time_preference,
                 "displayed_options": [],
+                "displayed_date_options": [],
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,

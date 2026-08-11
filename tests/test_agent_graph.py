@@ -25,6 +25,12 @@ class RecordingModel:
         return SimpleNamespace(text="I can help with appointment-related requests.")
 
 
+class GreetingModel:
+    def invoke(self, input: object) -> object:
+        del input
+        return SimpleNamespace(text="Hello! How can I help with appointments today?")
+
+
 def checkpoint_config(thread_id: str) -> dict[str, dict[str, str]]:
     """Return the minimum execution config required by a checkpointer."""
 
@@ -53,6 +59,24 @@ def test_first_turn_adds_introduction_and_calls_model_once() -> None:
     assert isinstance(model.calls[0][1], HumanMessage)
     assert model.calls[0][1].content == "What can you do?"
     assert graph.checkpointer is checkpointer
+
+
+def test_first_turn_does_not_duplicate_model_greeting() -> None:
+    graph = build_conversation_graph(GreetingModel(), InMemorySaver())
+
+    result = graph.invoke(
+        {
+            "history": [],
+            "user_message": "hi",
+            "include_introduction": True,
+        },
+        config=checkpoint_config("first-turn-greeting"),
+    )
+
+    assert result["response"] == (
+        f"{INTRODUCTION} How can I help with appointments today?"
+    )
+    assert result["response"].casefold().count("hello") == 1
 
 
 def test_follow_up_sends_ordered_history_without_repeating_introduction() -> None:

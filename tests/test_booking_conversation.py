@@ -338,7 +338,7 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
         )
         assert after_selection.values["booking_discovery"] is None
         assert "current displayed availability list" in isolated.response
-        assert "current displayed availability list" in invalidated_selection.response
+        assert invalidated_selection.response == "Which service would you like to book?"
         with factory() as session:
             assert (
                 session.scalar(select(func.count()).select_from(Appointment))
@@ -540,9 +540,59 @@ def test_booking_collection_uses_structured_slots_and_does_not_infer_morning() -
 
         assert "Initial Consultation" in service_list.response
         assert "Document Review" in service_list.response
+        assert "3. Initial Consultation" in service_list.response
         assert fuzzy_choice.response == (
             "What date would you prefer for Initial Consultation?"
         )
+
+        with factory() as session:
+            numbered_thread = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            numbered_services = service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=numbered_thread.thread_id,
+            )
+            numbered_choice = service.respond(
+                "1",
+                session=session,
+                thread_id=numbered_thread.thread_id,
+            )
+            numbered_dates = service.respond(
+                "What dates are available?",
+                session=session,
+                thread_id=numbered_thread.thread_id,
+            )
+            numbered_date_choice = service.respond(
+                "1",
+                session=session,
+                thread_id=numbered_thread.thread_id,
+            )
+
+        assert "1. Document Review" in numbered_services.response
+        assert numbered_choice.response == (
+            "What date would you prefer for Document Review?"
+        )
+        assert "next dates with availability" in numbered_dates.response.casefold()
+        assert "1." in numbered_dates.response
+        assert numbered_date_choice.response == (
+            "Do you prefer morning, afternoon, evening, or any available time?"
+        )
+
+        with factory() as session:
+            date_without_service = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            missing_service = service.respond(
+                "What dates are available?",
+                session=session,
+                thread_id=date_without_service.thread_id,
+            )
+
+        assert missing_service.response == "Which service would you like to check dates for?"
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(
@@ -1088,9 +1138,12 @@ def test_demo_phone_rejection_and_acceptance() -> None:
             # Provide an invalid local demo phone
             invalid = service.respond("077665544332", session=session, thread_id=intent.thread_id)
             assert "doesn't look valid" in invalid.response or "valid phone number" in invalid.response
+            too_long = service.respond("07756554326", session=session, thread_id=intent.thread_id)
+            assert "doesn't look valid" in too_long.response or "valid phone number" in too_long.response
             # Now provide a valid local demo phone
             accepted = service.respond("0771234567", session=session, thread_id=intent.thread_id)
             assert "Please confirm these booking details" in accepted.response or "Please confirm" in accepted.response
+            assert "Phone: +94771234567" in accepted.response
 
     finally:
         with factory.begin() as session:

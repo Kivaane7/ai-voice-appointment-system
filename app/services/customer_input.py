@@ -4,10 +4,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 
 
 class CustomerInputError(ValueError):
     """Raised when customer-supplied field text is unsafe or invalid."""
+
+
+@dataclass(frozen=True)
+class PhonePolicy:
+    """Configured phone policy for one appointment organisation."""
+
+    demo_phone_region: str | None
+    demo_organisation_slug: str
+    organisation_slug: str
 
 
 _DIGIT_WORDS = {
@@ -100,6 +110,56 @@ def parse_phone_field(
         return normalize(digits)
     except ValueError as spoken_error:
         raise CustomerInputError(str(spoken_error)) from spoken_error
+
+
+def normalize_configured_phone(
+    value: str,
+    *,
+    generic_normalize: Callable[[str], str],
+    policy: PhonePolicy,
+) -> str:
+    """Normalize a phone number through the shared configured boundary."""
+
+    try:
+        normalized = generic_normalize(value)
+    except ValueError:
+        normalized = value.strip()
+    if (
+        policy.demo_phone_region == "LK"
+        and policy.demo_organisation_slug == policy.organisation_slug
+    ):
+        candidate = normalized
+        for separator in (" ", "\t", "\r", "\n", "-", "(", ")", "."):
+            candidate = candidate.replace(separator, "")
+        if candidate.startswith("00"):
+            candidate = f"+{candidate[2:]}"
+        if candidate.startswith("+"):
+            digits = candidate[1:]
+            if digits.startswith("94") and len(digits) == 11 and digits.isdigit():
+                return f"+{digits}"
+            raise CustomerInputError(
+                "Sri Lankan mobile phone must be 10 local digits or +94 plus 9 digits."
+            )
+        if candidate.isdigit() and len(candidate) == 10 and candidate.startswith("0"):
+            return f"+94{candidate[1:]}"
+        if candidate.isdigit() and len(candidate) == 11 and candidate.startswith("94"):
+            return f"+{candidate}"
+        raise CustomerInputError(
+            "Sri Lankan mobile phone must be 10 local digits or +94 plus 9 digits."
+        )
+    return generic_normalize(value)
+
+
+_REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
+
+
+def normalize_public_reference(value: str) -> str:
+    """Extract one exact public appointment reference with harmless punctuation."""
+
+    matches = _REFERENCE_PATTERN.findall(value.strip())
+    if len(matches) != 1:
+        raise CustomerInputError("Appointment reference is invalid.")
+    return matches[0].upper().strip(".,:;!?")
 
 
 _COMMAND_NAMES = {

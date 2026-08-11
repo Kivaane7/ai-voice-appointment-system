@@ -8,7 +8,7 @@ from typing import Literal
 from langchain_core.tools import BaseTool, tool
 from sqlalchemy.orm import Session
 
-from app.agent.booking import BookingFlowState, DisplayedSlotOption
+from app.agent.booking import BookingFlowState, DisplayedServiceOption, DisplayedSlotOption
 from app.services.catalog import (
     AmbiguousServiceError,
     CatalogLookupError,
@@ -54,7 +54,13 @@ def create_readonly_receptionist_tools(
 
         try:
             with session_factory() as session:
-                services = catalog(session).list_services()
+                service_catalog = catalog(session)
+                services = service_catalog.list_services()
+                service_options = (
+                    service_catalog.list_booking_service_options()
+                    if hasattr(service_catalog, "list_booking_service_options")
+                    else []
+                )
         except Exception as exc:
             logger.warning(
                 "receptionist_tool_failed tool=list_services error_type=%s",
@@ -76,8 +82,21 @@ def create_readonly_receptionist_tools(
                 "count": len(services),
                 "services": [service.as_dict() for service in services],
             },
-            booking_context=BookingFlowState.new_conversation().model_dump(
-                mode="json"
+            booking_context=(
+                BookingFlowState(
+                    displayed_service_options=[
+                        DisplayedServiceOption(
+                            ordinal=index,
+                            organisation_id=service.organisation_id,
+                            service_id=service.service_id,
+                            service_name=service.service_name,
+                            duration_minutes=service.duration_minutes,
+                        )
+                        for index, service in enumerate(service_options, start=1)
+                    ]
+                ).model_dump(mode="json")
+                if service_options
+                else None
             ),
         )
 

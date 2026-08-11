@@ -120,17 +120,29 @@ def booking_confirmation_summary(proposal: BookingProposal) -> str:
         if proposal.existing_customer is not None
         else "Not provided"
     )
+    customer_phone = (
+        proposal.customer_draft.normalized_phone
+        if proposal.customer_draft is not None
+        else proposal.existing_customer.normalized_phone
+        if proposal.existing_customer is not None
+        else "Not provided"
+    )
     location = slot.location_name or "Not specified"
+    date_text = slot.start_time.strftime("%A, %d %B %Y").replace(" 0", " ")
+    time_text = (
+        f"{slot.start_time.strftime('%I:%M %p').lstrip('0')} - "
+        f"{slot.end_time.strftime('%I:%M %p').lstrip('0')}"
+    )
     return (
         "Please confirm these booking details:\n"
         f"Service: {slot.service_name}\n"
         f"Staff: {slot.staff_name}\n"
-        f"Date: {slot.start_time.date().isoformat()}\n"
-        f"Time: {slot.start_time.strftime('%H:%M')} - "
-        f"{slot.end_time.strftime('%H:%M')}\n"
+        f"Date: {date_text}\n"
+        f"Time: {time_text}\n"
         f"Duration: {slot.duration_minutes} minutes\n"
         f"Location: {location}\n"
         f"Customer: {customer_name}\n"
+        f"Phone: {customer_phone}\n"
         "Would you like me to confirm this booking? You can say 'confirm booking' or simply 'yes', or tell me what you would like to change."
     )
 
@@ -143,6 +155,13 @@ def booking_confirmation_payload(proposal: BookingProposal) -> dict[str, object]
         proposal.customer_draft.name
         if proposal.customer_draft is not None
         else proposal.existing_customer.provided_name
+        if proposal.existing_customer is not None
+        else "Not provided"
+    )
+    customer_phone = (
+        proposal.customer_draft.normalized_phone
+        if proposal.customer_draft is not None
+        else proposal.existing_customer.normalized_phone
         if proposal.existing_customer is not None
         else "Not provided"
     )
@@ -159,5 +178,6 @@ def booking_confirmation_payload(proposal: BookingProposal) -> dict[str, object]
             "duration_minutes": slot.duration_minutes,
             "location": slot.location_name,
             "customer_name": customer_name,
+            "customer_phone": customer_phone,
         },
     }

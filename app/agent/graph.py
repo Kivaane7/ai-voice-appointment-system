@@ -1,6 +1,7 @@
 """Conversation-aware LangGraph with an optional read-only tool loop."""
 
 import json
+import re
 from datetime import datetime
 from typing import Literal, NotRequired, Protocol, TypedDict
 from zoneinfo import ZoneInfo
@@ -37,7 +38,7 @@ from app.services.booking import BookingResult
 from app.services.cancellation import CancellationResult
 from app.services.rescheduling import RescheduleResult
 
-INTRODUCTION = "Hello, I'm the AI appointment assistant."
+INTRODUCTION = "Hello! I'm the AI appointment assistant."
 
 
 class HistoryMessage(TypedDict):
@@ -147,6 +148,20 @@ def extract_response_text(provider_response: object) -> str:
     raise AgentResponseError("The AI provider returned no response text.")
 
 
+def _with_intro(answer: str, *, include_introduction: bool) -> str:
+    if not include_introduction:
+        return answer
+    cleaned = re.sub(
+        r"^\s*(?:hello|hi|hey)[!.]?\s*",
+        "",
+        answer,
+        flags=re.IGNORECASE,
+    ).strip()
+    if not cleaned:
+        return INTRODUCTION
+    return f"{INTRODUCTION} {cleaned}"
+
+
 def _tool_calls(provider_response: object) -> list[dict[str, object]]:
     calls = getattr(provider_response, "tool_calls", None)
     if not isinstance(calls, list):
@@ -218,10 +233,9 @@ def build_conversation_graph(
             }
 
         answer = extract_response_text(provider_response)
-        response = (
-            f"{INTRODUCTION} {answer}"
-            if state["include_introduction"]
-            else answer
+        response = _with_intro(
+            answer,
+            include_introduction=state["include_introduction"],
         )
         return {
             "response": response,
@@ -311,6 +325,17 @@ def build_conversation_graph(
                             "No matching available slots were found.",
                         )
                     )
+            elif name == "list_services" and isinstance(booking_discovery, dict):
+                discovery = BookingFlowState.model_validate(booking_discovery)
+                if result_status == "ok" and discovery.displayed_service_options:
+                    lines = ["Here are the services currently available:"]
+                    for option in discovery.displayed_service_options:
+                        lines.append(
+                            f"{option.ordinal}. {option.service_name} "
+                            f"({option.duration_minutes} minutes)"
+                        )
+                    lines.append("Which service would you like?")
+                    tool_response = "\n".join(lines)
 
             count = result.get("count")
             audit_events.append(
@@ -346,10 +371,9 @@ def build_conversation_graph(
 
     def return_tool_response(state: AgentState) -> dict[str, object]:
         answer = str(state.get("tool_response", ""))
-        response = (
-            f"{INTRODUCTION} {answer}"
-            if state["include_introduction"]
-            else answer
+        response = _with_intro(
+            answer,
+            include_introduction=state["include_introduction"],
         )
         return {
             "response": response,
