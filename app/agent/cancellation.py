@@ -155,13 +155,26 @@ def resolve_displayed_appointment_candidate(
             "The appointment reference was not in the displayed list."
         )
     if re.fullmatch(
-        r"(?:this|that)(?: appointment| one)?|cancel this one|reschedule this one",
+        r"(?:this|that)(?: appointment| one)?|"
+        r"(?:cancel|reschedule|move|change) (?:this|that)(?: appointment| one)?",
         normalized,
     ):
         if len(displayed_candidates) == 1:
             return displayed_candidates[0]
         raise AppointmentCandidateSelectionError(
             "More than one appointment is displayed."
+        )
+    service_matches = [
+        candidate
+        for candidate in displayed_candidates
+        if " ".join(re.findall(r"[a-z0-9]+", candidate.service_name.casefold()))
+        in normalized
+    ]
+    if service_matches:
+        if len(service_matches) == 1:
+            return service_matches[0]
+        raise AppointmentCandidateSelectionError(
+            "More than one displayed appointment matched that service."
         )
     ordinals = {
         ordinal

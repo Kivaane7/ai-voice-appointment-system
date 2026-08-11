@@ -125,9 +125,16 @@ class RescheduleConversationService:
     @staticmethod
     def _parse_time_preference(message: str) -> TimePreference | None:
         normalized = " ".join(message.casefold().strip(" .!?").split())
-        if "any available time" in normalized or re.search(
-            r"\bany\s+time\b", normalized
-        ):
+        normalized = normalized.replace("doesn't", "does not")
+        if normalized in {
+            "any",
+            "anytime",
+            "any time",
+            "any available time",
+            "anything available",
+            "whenever",
+            "does not matter",
+        } or re.search(r"\bany\s+time\b", normalized):
             return "any"
         for preference in ("morning", "afternoon", "evening"):
             if re.search(rf"\b{preference}\b", normalized):

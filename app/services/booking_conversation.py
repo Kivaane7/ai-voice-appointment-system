@@ -223,6 +223,7 @@ class BookingConversationService:
     @staticmethod
     def _parse_time_preference(message: str) -> TimePreference | None:
         normalized = " ".join(message.casefold().strip(" .!?").split())
+        normalized = normalized.replace("doesn't", "does not")
         aliases: dict[str, TimePreference] = {
             "morning": "morning",
             "in the morning": "morning",
@@ -231,8 +232,12 @@ class BookingConversationService:
             "evening": "evening",
             "in the evening": "evening",
             "any": "any",
+            "anytime": "any",
             "any time": "any",
             "any available time": "any",
+            "anything available": "any",
+            "whenever": "any",
+            "does not matter": "any",
         }
         return aliases.get(normalized)
 
@@ -833,6 +838,7 @@ class BookingConversationService:
             if self._looks_like_slot_selection(user_message):
                 if discovery.displayed_service_options:
                     state = discovery.model_copy(update={"active": True}, deep=True)
+                    continued_from_displayed_options = True
                 elif not discovery.displayed_options:
                     return BookingConversationResult(
                         "I do not have a current displayed availability list to select from. "

@@ -627,6 +627,62 @@ def test_view_appointments_phone_input_does_not_route_to_slot_resolver(
     assert "Initial Consultation" in viewed.response
 
 
+def test_view_appointments_typo_is_not_routed_to_intro_or_booking(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    _, service = appointment_management_runtime(settings, factory)
+
+    with factory() as session:
+        lookup = service.respond(
+            "show my appoinments",
+            session=session,
+        )
+        viewed = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=lookup.thread_id,
+        )
+
+    assert lookup.response == "What phone number was used for the appointment?"
+    assert "Which service would you like to book?" not in lookup.response
+    assert "Hello" not in lookup.response
+    assert "I found this future active appointment" in viewed.response
+    assert TEST_REFERENCE in viewed.response
+
+
+def test_wrong_phone_after_known_reference_preserves_reference_and_reasks_phone(
+    cancellation_database,
+) -> None:
+    settings, factory = cancellation_database
+    _, service = cancellation_runtime(settings, factory)
+
+    with factory() as session:
+        start = service.respond(
+            f"Cancel appointment {TEST_REFERENCE}",
+            session=session,
+        )
+        wrong_phone = service.respond(
+            "+94 999-999-999",
+            session=session,
+            thread_id=start.thread_id,
+        )
+        correct_phone = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=start.thread_id,
+        )
+
+    assert start.response == "What phone number was used for the appointment?"
+    assert wrong_phone.response == (
+        "I couldn't verify that phone number for this appointment. "
+        "Please enter the phone number used for the booking."
+    )
+    assert "appointment reference and phone number again" not in wrong_phone.response
+    assert "Please confirm this appointment cancellation" in correct_phone.response
+    assert TEST_REFERENCE in correct_phone.response
+
+
 def test_cancellation_phone_input_does_not_route_to_stale_slot_resolver(
     cancellation_database,
 ) -> None:

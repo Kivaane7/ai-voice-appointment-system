@@ -74,6 +74,11 @@ class CancellationConversationService:
     @staticmethod
     def _is_view_appointments_intent(message: str) -> bool:
         normalized = " ".join(message.casefold().split())
+        normalized = re.sub(
+            r"\b(appoinments?|appointmnts?|appointents?)\b",
+            "appointments",
+            normalized,
+        )
         return bool(
             re.search(
                 r"\b(view|show|see|list|check|find)\b.*\b(my\s+)?appointments?\b",
@@ -83,6 +88,7 @@ class CancellationConversationService:
                 r"\b(my\s+)?appointments?\b.*\b(view|show|see|list|check|find)\b",
                 normalized,
             )
+            or re.fullmatch(r"(?:all\s+)?my\s+appointments?", normalized)
         )
 
     @staticmethod
@@ -184,6 +190,11 @@ class CancellationConversationService:
         active = bool(state.get("active"))
         if not active and not self._is_view_appointments_intent(user_message):
             return None
+        if active and state.get("displayed_appointment_candidates") and re.search(
+            r"\b(cancel|reschedule|move)\b|\bchange\b.*\bappointment\b",
+            " ".join(user_message.casefold().split()),
+        ):
+            return None
 
         if self._is_abandon_intent(user_message):
             return ViewAppointmentsConversationResult(
@@ -212,6 +223,10 @@ class CancellationConversationService:
             normalized_phone=phone,
             limit=5,
         )
+        candidates = [
+            self._candidate_from_verified(appointment, ordinal=index)
+            for index, appointment in enumerate(appointments, start=1)
+        ]
         if not appointments:
             return ViewAppointmentsConversationResult(
                 "I couldn't find any future active appointments for that phone number.",
@@ -221,7 +236,13 @@ class CancellationConversationService:
             return ViewAppointmentsConversationResult(
                 "I found this future active appointment:\n"
                 + self._format_view_appointment(appointments[0]),
-                None,
+                {
+                    "active": True,
+                    "normalized_phone": phone,
+                    "displayed_appointment_candidates": [
+                        candidate.model_dump(mode="json") for candidate in candidates
+                    ],
+                },
             )
 
         lines = ["I found more than one future active appointment:"]
@@ -233,7 +254,16 @@ class CancellationConversationService:
                 f"{friendly_time_range(appointment.starts_at, appointment.ends_at)}, "
                 f"{appointment.status}"
             )
-        return ViewAppointmentsConversationResult("\n".join(lines), None)
+        return ViewAppointmentsConversationResult(
+            "\n".join(lines),
+            {
+                "active": True,
+                "normalized_phone": phone,
+                "displayed_appointment_candidates": [
+                    candidate.model_dump(mode="json") for candidate in candidates
+                ],
+            },
+        )
 
     def _proposal(
         self,
@@ -308,6 +338,7 @@ class CancellationConversationService:
         current_state: dict[str, object] | CancellationFlowState | None,
     ) -> CancellationConversationResult | None:
         state = CancellationFlowState.model_validate(current_state or {})
+        workflow_owned_reference = state.appointment_reference
         if state.active and self._is_abandon_intent(user_message):
             return CancellationConversationResult(
                 "Okay, I won't cancel the appointment.",
@@ -385,6 +416,16 @@ class CancellationConversationService:
             normalized_phone=phone,
         )
         if verified is None:
+            if workflow_owned_reference == reference:
+                return CancellationConversationResult(
+                    "I couldn't verify that phone number for this appointment. "
+                    "Please enter the phone number used for the booking.",
+                    CancellationFlowState(
+                        active=True,
+                        appointment_reference=reference,
+                        normalized_phone=None,
+                    ),
+                )
             return CancellationConversationResult(
                 _NEUTRAL_FAILURE
                 + " Please provide the appointment reference and phone number again.",

@@ -48,6 +48,7 @@ from app.services.agent import ConversationAgentService
 from app.services.availability import AvailabilityService
 from app.services.booking import BookingExecutionService
 from app.services.cancellation import CancellationVerificationService
+from app.services.cancellation_conversation import CancellationConversationService
 from app.services.rescheduling import RescheduleExecutionService
 from app.services.rescheduling_conversation import RescheduleConversationService
 from scripts.seed_demo_appointment_data import seed_demo_data
@@ -61,6 +62,19 @@ class FallbackModel:
     def invoke(self, input: object) -> object:
         del input
         return SimpleNamespace(text="I can help with appointment enquiries.")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "anytime",
+        "anything available",
+        "whenever",
+        "doesn't matter",
+    ],
+)
+def test_reschedule_time_preference_accepts_natural_anytime_aliases(message) -> None:
+    assert RescheduleConversationService._parse_time_preference(message) == "any"
 
 
 def require_reschedule_settings() -> tuple[Settings, str]:
@@ -206,6 +220,32 @@ def runtime(settings, factory, saver=None):
     return graph, service
 
 
+def runtime_with_view_lookup(settings, factory):
+    graph = build_conversation_graph(
+        FallbackModel(),
+        InMemorySaver(),
+        business_timezone=settings.demo_business_timezone,
+        reschedule_executor=RescheduleExecutionService(
+            factory, now_factory=lambda: FIXED_NOW
+        ),
+    )
+    service = ConversationAgentService(
+        graph=graph,
+        provider="test",
+        model_name="deterministic",
+        cancellation_conversation=CancellationConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            now_factory=lambda: FIXED_NOW,
+        ),
+        reschedule_conversation=RescheduleConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            business_timezone=settings.demo_business_timezone,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    return graph, service
+
+
 def complete_pending(service, factory, *, first_message="I want to reschedule my appointment."):
     with factory() as session:
         intent = service.respond(first_message, session=session)
@@ -232,6 +272,50 @@ def complete_pending(service, factory, *, first_message="I want to reschedule my
         "availability": availability,
         "pending": pending,
     }
+
+
+def test_viewed_single_appointment_can_be_rescheduled_as_this_appointment(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    graph, service = runtime_with_view_lookup(settings, factory)
+    with factory() as session:
+        lookup = service.respond("view my appointments", session=session)
+        viewed = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=lookup.thread_id,
+        )
+        reschedule = service.respond(
+            "reschedule this appointment",
+            session=session,
+            thread_id=lookup.thread_id,
+        )
+        date_choice = service.respond(
+            "tomorrow",
+            session=session,
+            thread_id=lookup.thread_id,
+        )
+        slots = service.respond(
+            "anytime",
+            session=session,
+            thread_id=lookup.thread_id,
+        )
+
+    assert lookup.response == "What phone number was used for the appointment?"
+    assert "I found this future active appointment" in viewed.response
+    assert SOURCE_REFERENCE in viewed.response
+    assert "I verified your current appointment" in reschedule.response
+    assert "What new date" in reschedule.response
+    assert date_choice.response == (
+        "Do you prefer morning, afternoon, evening, or any available time?"
+    )
+    assert "available replacement times" in slots.response
+    snapshot = graph.get_state({"configurable": {"thread_id": lookup.thread_id}})
+    state = RescheduleFlowState.model_validate(snapshot.values["reschedule_flow"])
+    assert state.appointment_reference == SOURCE_REFERENCE
+    assert state.verified_appointment is not None
+    assert state.time_preference == "any"
 
 
 def test_same_date_reschedule_can_fall_back_to_available_times(

@@ -105,8 +105,28 @@ def test_demo_js_scrolls_transcript_after_messages() -> None:
         assert response.status_code == 200
         js_text = response.text
         assert "function scrollTranscriptToLatest()" in js_text
-        assert "chatTranscript.scrollTop = chatTranscript.scrollHeight" in js_text
+        assert 'chatTranscript.closest(".chat-section")' in js_text
+        assert "scrollTarget.scrollTop = scrollTarget.scrollHeight" in js_text
+        assert "window.requestAnimationFrame(function ()" in js_text
+        assert "window.setTimeout(function ()" in js_text
         assert "window.scrollTo" not in js_text
+
+
+def test_demo_js_keeps_voice_review_visible_while_listening() -> None:
+    """Live voice transcription must stay visible during capture and review."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function resetVoiceReviewForListening()" in js_text
+        assert "Listening" in js_text
+        assert "your words will appear here for review before sending" in js_text
+        assert 'which === "listening" || which === "transcript"' in js_text
+        assert "showVoiceTranscriptReview();" in js_text
+        assert "No speech was captured. Click Start Speaking to try again." in js_text
+        assert "setTranscriptActionAvailability(false);" in js_text
 
 
 def test_demo_js_restores_chat_focus_after_request_reset() -> None:

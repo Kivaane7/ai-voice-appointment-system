@@ -693,6 +693,46 @@ class ConversationAgentService:
                         config=graph_config,
                     )
                 else:
+                    view_flow = snapshot_values.get("view_appointments_flow")
+                    view_candidates = (
+                        view_flow.get("displayed_appointment_candidates")
+                        if isinstance(view_flow, dict)
+                        else None
+                    )
+                    view_phone = (
+                        view_flow.get("normalized_phone")
+                        if isinstance(view_flow, dict)
+                        else None
+                    )
+                    normalized_message = " ".join(user_message.casefold().split())
+                    view_reschedule_state = (
+                        {
+                            "active": True,
+                            "normalized_phone": view_phone,
+                            "displayed_appointment_candidates": view_candidates,
+                        }
+                        if view_candidates
+                        and view_phone
+                        and (
+                            re.search(r"\b(reschedule|move)\b", normalized_message)
+                            or re.search(
+                                r"\bchange\b.*\bappointment\b",
+                                normalized_message,
+                            )
+                        )
+                        else snapshot_values.get("reschedule_flow")
+                    )
+                    view_cancellation_state = (
+                        {
+                            "active": True,
+                            "normalized_phone": view_phone,
+                            "displayed_appointment_candidates": view_candidates,
+                        }
+                        if view_candidates
+                        and view_phone
+                        and re.search(r"\bcancel\b", normalized_message)
+                        else snapshot_values.get("cancellation_flow")
+                    )
                     view_appointments_turn = (
                         self._cancellation_conversation.process_view_appointments(
                             session=session,
@@ -707,7 +747,7 @@ class ConversationAgentService:
                             session=session,
                             thread_id=str(conversation.thread_id),
                             user_message=user_message,
-                            current_state=snapshot_values.get("reschedule_flow"),
+                            current_state=view_reschedule_state,
                         )
                         if self._reschedule_conversation is not None
                         and view_appointments_turn is None
@@ -718,7 +758,7 @@ class ConversationAgentService:
                             session=session,
                             thread_id=str(conversation.thread_id),
                             user_message=user_message,
-                            current_state=snapshot_values.get("cancellation_flow"),
+                            current_state=view_cancellation_state,
                         )
                         if self._cancellation_conversation is not None
                         and reschedule_turn is None

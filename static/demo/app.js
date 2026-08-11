@@ -43,6 +43,7 @@
 
   /* ── DOM — Chat View ─────────────────────────────────────── */
   const chatTranscript = document.getElementById("chat-transcript");
+  const chatScrollContainer = chatTranscript ? chatTranscript.closest(".chat-section") : null;
   const quickStartChips = document.getElementById("quick-start-chips");
   const loadingIndicator = document.getElementById("loading-indicator");
   const chatForm = document.getElementById("chat-form");
@@ -148,7 +149,8 @@
   function resetVoiceTranscriptBuffers() {
     voiceFinalTranscriptBuffer = "";
     if (voiceInterim) voiceInterim.textContent = "";
-    if (voiceTranscriptText) voiceTranscriptText.textContent = "";
+    updateVoiceTranscriptReview("");
+    setTranscriptActionAvailability(false);
   }
 
   function stopRecognitionFor(reason) {
@@ -159,7 +161,7 @@
     }
     if (reason === "send" || reason === "new-conversation") {
       resetVoiceTranscriptBuffers();
-      if (voiceTranscriptBox) voiceTranscriptBox.hidden = true;
+      hideVoiceTranscriptReview();
     }
   }
 
@@ -173,19 +175,59 @@
       setStatus("ready", "Ready");
       setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
       if (voiceFinalTranscriptBuffer.trim()) {
+        setTranscriptActionAvailability(true);
         showVoiceControls("transcript");
       } else {
-        showVoiceControls("idle");
+        updateVoiceTranscriptReview("No speech was captured. Click Start Speaking to try again.");
+        setTranscriptActionAvailability(false);
+        showVoiceControls("transcript");
       }
     }, VOICE_LISTENING_TIMEOUT_MS);
   }
 
   function scrollTranscriptToLatest() {
+    const scrollTarget = chatScrollContainer || chatTranscript;
+    if (!scrollTarget) return;
     window.requestAnimationFrame(function () {
-      if (chatTranscript) {
-        chatTranscript.scrollTop = chatTranscript.scrollHeight;
-      }
+      scrollTarget.scrollTop = scrollTarget.scrollHeight;
+      window.requestAnimationFrame(function () {
+        scrollTarget.scrollTop = scrollTarget.scrollHeight;
+      });
+      window.setTimeout(function () {
+        scrollTarget.scrollTop = scrollTarget.scrollHeight;
+      }, 0);
     });
+  }
+
+  function updateVoiceTranscriptReview(text) {
+    if (!voiceTranscriptText) return;
+    voiceTranscriptText.textContent = text;
+  }
+
+  function showVoiceTranscriptReview() {
+    if (voiceTranscriptBox) {
+      voiceTranscriptBox.hidden = false;
+    }
+  }
+
+  function hideVoiceTranscriptReview() {
+    if (voiceTranscriptBox) {
+      voiceTranscriptBox.hidden = true;
+    }
+  }
+
+  function resetVoiceReviewForListening() {
+    showVoiceTranscriptReview();
+    updateVoiceTranscriptReview("Listening… your words will appear here for review before sending.");
+  }
+
+  function setTranscriptActionAvailability(canSend) {
+    if (btnSendTranscript) {
+      btnSendTranscript.disabled = !canSend;
+    }
+    if (btnRetryVoice) {
+      btnRetryVoice.disabled = false;
+    }
   }
 
   function focusMessageInputIfChatReady() {
@@ -245,7 +287,11 @@
     // which: "idle" | "listening" | "transcript"
     if (voiceControlsIdle) voiceControlsIdle.hidden = (which !== "idle");
     if (voiceControlsListening) voiceControlsListening.hidden = (which !== "listening");
-    if (voiceTranscriptBox) voiceTranscriptBox.hidden = (which !== "transcript");
+    if (which === "listening" || which === "transcript") {
+      showVoiceTranscriptReview();
+    } else {
+      hideVoiceTranscriptReview();
+    }
   }
 
   /* ─────────────────────────────────────────────────────────
@@ -416,6 +462,8 @@
       armVoiceListeningTimeout();
       if (btnStartSpeaking) btnStartSpeaking.disabled = true;
       if (voiceInterim) voiceInterim.textContent = "";
+      resetVoiceReviewForListening();
+      setTranscriptActionAvailability(false);
       setStatus("listening", "Listening…");
       setVoiceOrbState("listening", "Listening…", "Speak clearly. Your words will appear below.");
       showVoiceControls("listening");
@@ -436,6 +484,9 @@
 
       if (interim && voiceInterim) {
         voiceInterim.textContent = "\u201C" + interim + "\u2026\u201D";
+        if (!voiceFinalTranscriptBuffer.trim()) {
+          updateVoiceTranscriptReview("\u201C" + interim + "\u2026\u201D");
+        }
       }
 
       if (finalTranscript) {
@@ -447,6 +498,7 @@
         if (voiceInterim) voiceInterim.textContent = "";
 
         if (voiceTranscriptText) voiceTranscriptText.textContent = voiceFinalTranscriptBuffer;
+        setTranscriptActionAvailability(true);
         setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
         showVoiceControls("transcript");
       }

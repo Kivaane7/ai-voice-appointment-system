@@ -121,6 +121,19 @@ class DiscoveryBookingModel:
         return AIMessage(content="Please tell me how I can help.")
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "anytime",
+        "anything available",
+        "whenever",
+        "doesn't matter",
+    ],
+)
+def test_booking_time_preference_accepts_natural_anytime_aliases(message) -> None:
+    assert BookingConversationService._parse_time_preference(message) == "any"
+
+
 def require_booking_test_settings() -> tuple[Settings, str]:
     configured = Settings().test_database_url
     if configured is None:
@@ -348,6 +361,86 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
                 session.scalar(select(func.count()).select_from(Appointment))
                 == initial_appointment_count
             )
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_readonly_service_number_is_consumed_once_after_services_list() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    tools = create_readonly_receptionist_tools(
+        session_factory=factory,
+        organisation_slug=settings.demo_organisation_slug,
+        result_limit=5,
+    )
+    graph = build_conversation_graph(
+        DiscoveryBookingModel(),
+        InMemorySaver(),
+        tools=tools,
+        business_timezone=settings.demo_business_timezone,
+        booking_executor=BookingExecutionService(
+            factory,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    service = ConversationAgentService(
+        graph=graph,
+        provider="test",
+        model_name="discovery-booking",
+        booking_conversation=BookingConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            business_timezone=settings.demo_business_timezone,
+            result_limit=5,
+            demo_phone_region=settings.demo_phone_region,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    try:
+        with factory() as session:
+            greeting = service.respond("hi", session=session)
+            services = service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=greeting.thread_id,
+            )
+            service_choice = service.respond(
+                "1",
+                session=session,
+                thread_id=services.thread_id,
+            )
+
+        assert services.thread_id == greeting.thread_id
+        assert "1. Document Review" in services.response
+        assert service_choice.response == (
+            "What date would you prefer for Document Review?"
+        )
+        snapshot = graph.get_state(
+            {"configurable": {"thread_id": services.thread_id}}
+        )
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.active is True
+        assert flow.service_name == "Document Review"
+        assert snapshot.values["booking_discovery"] is None
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(

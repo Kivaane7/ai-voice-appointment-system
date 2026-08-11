@@ -188,13 +188,18 @@ def test_customer_name_field_rejects_workflow_commands(raw) -> None:
         parse_customer_name_field(raw, lambda value: value)
 
 
-def appointment_candidate(ordinal: int, reference: str) -> DisplayedAppointmentCandidate:
+def appointment_candidate(
+    ordinal: int,
+    reference: str,
+    *,
+    service_name: str = "Initial Consultation",
+) -> DisplayedAppointmentCandidate:
     return DisplayedAppointmentCandidate(
         ordinal=ordinal,
         organisation_id=1,
         appointment_id=100 + ordinal,
         public_reference=reference,
-        service_name="Initial Consultation",
+        service_name=service_name,
         staff_name="Asha Perera",
         start_time=SLOT_START + timedelta(days=ordinal),
         end_time=SLOT_END + timedelta(days=ordinal),
@@ -206,6 +211,13 @@ def appointment_candidate(ordinal: int, reference: str) -> DisplayedAppointmentC
 def test_single_displayed_appointment_allows_this_one() -> None:
     candidate = appointment_candidate(1, "APT-ONE1111")
     assert resolve_displayed_appointment_candidate("this appointment", [candidate]) == candidate
+    assert (
+        resolve_displayed_appointment_candidate(
+            "reschedule this appointment",
+            [candidate],
+        )
+        == candidate
+    )
 
 
 def test_multiple_displayed_appointments_require_precise_choice() -> None:
@@ -215,6 +227,37 @@ def test_multiple_displayed_appointments_require_precise_choice() -> None:
         resolve_displayed_appointment_candidate("this appointment", [first, second])
     assert resolve_displayed_appointment_candidate("the second one", [first, second]) == second
     assert resolve_displayed_appointment_candidate("APT-FIRST1111", [first, second]) == first
+
+
+def test_displayed_appointment_service_name_selection_is_exact_and_safe() -> None:
+    first = appointment_candidate(
+        1,
+        "APT-DOC1111",
+        service_name="Document Review",
+    )
+    second = appointment_candidate(
+        2,
+        "APT-INIT2222",
+        service_name="Initial Consultation",
+    )
+    duplicate = appointment_candidate(
+        3,
+        "APT-DOC3333",
+        service_name="Document Review",
+    )
+
+    assert (
+        resolve_displayed_appointment_candidate(
+            "cancel the document review",
+            [first, second],
+        )
+        == first
+    )
+    with pytest.raises(AppointmentCandidateSelectionError):
+        resolve_displayed_appointment_candidate(
+            "cancel the document review",
+            [first, second, duplicate],
+        )
 
 
 def displayed_slot() -> DisplayedSlotOption:
@@ -281,6 +324,16 @@ def test_slot_language_resolves_only_against_current_displayed_options() -> None
         )
     with pytest.raises(SlotSelectionError):
         resolve_displayed_slot_option("slot 9", [first, second, third])
+
+
+def test_slot_ordinal_selection_maps_exact_current_displayed_candidate() -> None:
+    options = [
+        displayed_slot_option(index, hour=8 + index, staff_name=f"Staff {index}")
+        for index in range(1, 10)
+    ]
+
+    assert resolve_displayed_slot_option("9th slot", options) == options[8]
+    assert resolve_displayed_slot_option("slot 9", options) == options[8]
 
 
 def booking_proposal() -> BookingProposal:
