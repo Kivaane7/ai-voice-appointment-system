@@ -119,8 +119,44 @@ def test_demo_js_speech_recognition_does_not_auto_send() -> None:
         js_text = response.text
         # Ensure onresult populates messageInput.value and does NOT invoke sendMessage directly in onresult
         onresult_block = js_text.split("instance.onresult = function")[1].split("};")[0]
-        assert "messageInput.value = finalTranscript" in onresult_block
+        assert "messageInput.value = voiceFinalTranscriptBuffer" in onresult_block
         assert "sendMessage(" not in onresult_block
+
+
+def test_demo_js_accumulates_multi_segment_voice_transcript_without_auto_send() -> None:
+    """Final speech chunks are accumulated for user review, not sent automatically."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        onresult_block = js_text.split("instance.onresult = function")[1].split("};")[0]
+        assert "voiceFinalTranscriptBuffer" in js_text
+        assert "voiceFinalTranscriptBuffer + \" \" + finalTranscript" in onresult_block
+        assert "messageInput.value = voiceFinalTranscriptBuffer" in onresult_block
+        assert "voiceTranscriptText.textContent = voiceFinalTranscriptBuffer" in onresult_block
+        assert "sendMessage(" not in onresult_block
+
+
+def test_demo_js_voice_lifecycle_timeout_restart_and_cleanup_contracts() -> None:
+    """Web Voice has bounded manual listening and clears stale transcript state."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "const VOICE_LISTENING_TIMEOUT_MS = 45000;" in js_text
+        assert "manualListening = true;" in js_text
+        assert "manualListening = false;" in js_text
+        assert "function clearVoiceTimers()" in js_text
+        assert "function resetVoiceTranscriptBuffers()" in js_text
+        assert "function stopRecognitionFor(reason)" in js_text
+        assert "function armVoiceListeningTimeout()" in js_text
+        assert "if (manualListening && !isSending)" in js_text
+        assert 'stopRecognitionFor("send");' in js_text
+        assert 'stopRecognitionFor("new-conversation");' in js_text
 
 
 def test_demo_js_uses_text_content_for_messages() -> None:

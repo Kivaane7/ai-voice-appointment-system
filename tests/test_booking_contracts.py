@@ -299,6 +299,16 @@ def test_new_conversation_gives_empty_booking_state() -> None:
     assert empty.displayed_options == []
     assert empty.selected_slot is None
     assert empty.proposal is None
+    assert empty.clarification_attempts == 0
+
+
+def test_booking_clarification_counter_is_checkpoint_safe_and_resets_on_progress() -> None:
+    clarified = BookingFlowState(service_name="Initial Consultation").with_clarification_attempt()
+    clarified = clarified.with_clarification_attempt()
+
+    assert clarified.clarification_attempts == 2
+    assert clarified.model_dump(mode="json")["clarification_attempts"] == 2
+    assert clarified.on_date_change(date(2026, 8, 11)).clarification_attempts == 0
 
 
 def test_date_can_exist_while_time_preference_remains_null() -> None:

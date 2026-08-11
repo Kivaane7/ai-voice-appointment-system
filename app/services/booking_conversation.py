@@ -249,6 +249,18 @@ class BookingConversationService:
         return "evening"
 
     @staticmethod
+    def _clarification_response(
+        response: str,
+        state: BookingFlowState,
+        *,
+        examples: str,
+    ) -> BookingConversationResult:
+        updated = state.with_clarification_attempt()
+        if updated.clarification_attempts >= 3:
+            response = f"{response} For example: {examples}"
+        return BookingConversationResult(response, updated)
+
+    @staticmethod
     def _is_available_dates_request(message: str) -> bool:
         normalized = " ".join(message.casefold().strip(" .!?").split())
         return bool(
@@ -1108,13 +1120,15 @@ class BookingConversationService:
             requested_date = self._parse_date(user_message)
             if requested_date is None:
                 if state.service_name:
-                    return BookingConversationResult(
+                    return self._clarification_response(
                         f"What date would you prefer for {state.service_name}?",
                         state,
+                        examples="tomorrow, next Monday, or 2026-08-12.",
                     )
-                return BookingConversationResult(
+                return self._clarification_response(
                     "What date would you prefer? You can say tomorrow or use YYYY-MM-DD.",
                     state,
+                    examples="tomorrow, next Monday, or 2026-08-12.",
                 )
             updated = state.on_date_change(requested_date)
             return BookingConversationResult(
@@ -1156,9 +1170,10 @@ class BookingConversationService:
             if time_preference is None:
                 time_preference = self._parse_exact_time_preference(user_message)
             if time_preference is None:
-                return BookingConversationResult(
+                return self._clarification_response(
                     "Do you prefer morning, afternoon, evening, or any available time?",
                     state,
+                    examples="morning, afternoon, evening, or any available time.",
                 )
             updated = state.on_time_preference_change(time_preference)
             exact_time = self._parse_exact_time_minutes(user_message)

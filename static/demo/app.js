@@ -11,6 +11,7 @@
   /* ── Constants ─────────────────────────────────────────── */
   const STORAGE_KEY_THREAD = "appointment_thread_id";
   const REQUEST_TIMEOUT_MS = 30000;
+  const VOICE_LISTENING_TIMEOUT_MS = 45000;
   const AGENT_MESSAGE_ENDPOINT = "/agent/message";
 
   /* ── Application State ──────────────────────────────────── */
@@ -19,6 +20,10 @@
   let isMuted = false;
   let isSending = false;
   let recognition = null;
+  let manualListening = false;
+  let voiceFinalTranscriptBuffer = "";
+  let voiceRestartTimer = null;
+  let voiceListeningTimeout = null;
   let currentMode = "chat";       // "chat" | "voice"
   let currentVoiceChannel = "web"; // "web" | "phone"
 
@@ -126,6 +131,52 @@
     if (btnSend) btnSend.disabled = false;
     if (messageInput) messageInput.disabled = false;
     setLoading(false);
+  }
+
+  function clearVoiceTimers() {
+    if (voiceRestartTimer) {
+      clearTimeout(voiceRestartTimer);
+      voiceRestartTimer = null;
+    }
+    if (voiceListeningTimeout) {
+      clearTimeout(voiceListeningTimeout);
+      voiceListeningTimeout = null;
+    }
+  }
+
+  function resetVoiceTranscriptBuffers() {
+    voiceFinalTranscriptBuffer = "";
+    if (voiceInterim) voiceInterim.textContent = "";
+    if (voiceTranscriptText) voiceTranscriptText.textContent = "";
+  }
+
+  function stopRecognitionFor(reason) {
+    manualListening = false;
+    clearVoiceTimers();
+    if (recognition && isListening) {
+      try { recognition.stop(); } catch (_) {}
+    }
+    if (reason === "send" || reason === "new-conversation") {
+      resetVoiceTranscriptBuffers();
+      if (voiceTranscriptBox) voiceTranscriptBox.hidden = true;
+    }
+  }
+
+  function armVoiceListeningTimeout() {
+    if (voiceListeningTimeout) clearTimeout(voiceListeningTimeout);
+    voiceListeningTimeout = setTimeout(function () {
+      manualListening = false;
+      if (recognition && isListening) {
+        try { recognition.stop(); } catch (_) {}
+      }
+      setStatus("ready", "Ready");
+      setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
+      if (voiceFinalTranscriptBuffer.trim()) {
+        showVoiceControls("transcript");
+      } else {
+        showVoiceControls("idle");
+      }
+    }, VOICE_LISTENING_TIMEOUT_MS);
   }
 
   function scrollTranscriptToLatest() {
@@ -329,13 +380,14 @@
     setSpeechRecognitionAvailable(true);
 
     const instance = new SpeechRecognition();
-    instance.continuous = false;
+    instance.continuous = true;
     instance.interimResults = true;
     instance.lang = "en-US";
 
     instance.onstart = function () {
       isListening = true;
       clearMicrophonePermissionWarning();
+      armVoiceListeningTimeout();
       if (btnStartSpeaking) btnStartSpeaking.disabled = true;
       if (voiceInterim) voiceInterim.textContent = "";
       setStatus("listening", "Listening…");
@@ -362,10 +414,13 @@
 
       if (finalTranscript) {
         // Strict: populate input only, NEVER auto-send
-        if (messageInput) messageInput.value = finalTranscript;
+        voiceFinalTranscriptBuffer = (
+          voiceFinalTranscriptBuffer + " " + finalTranscript
+        ).trim();
+        if (messageInput) messageInput.value = voiceFinalTranscriptBuffer;
         if (voiceInterim) voiceInterim.textContent = "";
 
-        if (voiceTranscriptText) voiceTranscriptText.textContent = finalTranscript;
+        if (voiceTranscriptText) voiceTranscriptText.textContent = voiceFinalTranscriptBuffer;
         setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
         showVoiceControls("transcript");
       }
@@ -373,6 +428,10 @@
 
     instance.onerror = function (event) {
       isListening = false;
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        manualListening = false;
+        clearVoiceTimers();
+      }
       if (btnStartSpeaking) btnStartSpeaking.disabled = false;
       if (btnVoiceToggle) btnVoiceToggle.disabled = false;
       if (voiceInterim) voiceInterim.textContent = "";
@@ -397,6 +456,13 @@
       if (statusText && statusText.textContent === "Listening\u2026") {
         setStatus("ready", "Ready");
       }
+      if (manualListening && !isSending) {
+        voiceRestartTimer = setTimeout(function () {
+          if (recognition && manualListening && !isListening && !isSending) {
+            try { recognition.start(); } catch (_) {}
+          }
+        }, 250);
+      }
     };
 
     return instance;
@@ -413,9 +479,7 @@
     isSending = true;
 
     // Stop active recognition
-    if (recognition && isListening) {
-      try { recognition.stop(); } catch (_) {}
-    }
+    stopRecognitionFor("send");
 
     // Switch to Chat view to show the conversation
     if (currentMode === "voice") {
@@ -503,10 +567,7 @@
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-    // Stop recognition
-    if (recognition && isListening) {
-      try { recognition.stop(); } catch (_) {}
-    }
+    stopRecognitionFor("new-conversation");
 
     // Clear thread
     currentThreadId = null;
@@ -515,7 +576,7 @@
     // Reset UI
     if (chatTranscript) chatTranscript.textContent = "";
     if (messageInput) messageInput.value = "";
-    if (voiceInterim) voiceInterim.textContent = "";
+    resetVoiceTranscriptBuffers();
     if (quickStartChips) quickStartChips.style.display = "flex";
     clearMicrophonePermissionWarning();
     setLoading(false);
@@ -534,6 +595,8 @@
 
   function startSpeaking() {
     if (recognition && !isListening) {
+      manualListening = true;
+      clearVoiceTimers();
       try { recognition.start(); } catch (e) {
         console.warn("Recognition already started:", e);
       }
@@ -592,8 +655,15 @@
 
   if (btnStopListening) {
     btnStopListening.addEventListener("click", function () {
+      manualListening = false;
+      clearVoiceTimers();
       if (recognition && isListening) {
         try { recognition.stop(); } catch (_) {}
+      }
+      if (voiceFinalTranscriptBuffer.trim()) {
+        showVoiceControls("transcript");
+      } else {
+        showVoiceControls("idle");
       }
     });
   }
@@ -609,6 +679,7 @@
   if (btnRetryVoice) {
     btnRetryVoice.addEventListener("click", function () {
       if (messageInput) messageInput.value = "";
+      resetVoiceTranscriptBuffers();
       showVoiceControls("idle");
       setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
     });

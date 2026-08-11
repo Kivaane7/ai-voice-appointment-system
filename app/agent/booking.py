@@ -498,6 +498,7 @@ class BookingFlowState(BaseModel):
     customer_name: str | None = None
     customer_phone: str | None = None
     identity_name_conflict: bool = False
+    clarification_attempts: int = Field(default=0, ge=0)
 
     def on_service_change(
         self,
@@ -522,6 +523,7 @@ class BookingFlowState(BaseModel):
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,
+                "clarification_attempts": 0,
             },
             deep=True,
         )
@@ -537,6 +539,7 @@ class BookingFlowState(BaseModel):
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,
+                "clarification_attempts": 0,
             },
             deep=True,
         )
@@ -556,6 +559,7 @@ class BookingFlowState(BaseModel):
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,
+                "clarification_attempts": 0,
             },
             deep=True,
         )
@@ -576,9 +580,23 @@ class BookingFlowState(BaseModel):
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,
+                "clarification_attempts": 0,
             },
             deep=True,
         )
+
+    def with_clarification_attempt(self) -> "BookingFlowState":
+        """Track repeated clarification prompts without changing business facts."""
+
+        return self.model_copy(
+            update={"clarification_attempts": self.clarification_attempts + 1},
+            deep=True,
+        )
+
+    def with_progress(self) -> "BookingFlowState":
+        """Reset clarification-loop tracking after useful customer progress."""
+
+        return self.model_copy(update={"clarification_attempts": 0}, deep=True)
 
     @classmethod
     def new_conversation(cls) -> "BookingFlowState":
