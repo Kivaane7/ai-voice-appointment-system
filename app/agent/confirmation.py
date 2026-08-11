@@ -21,6 +21,13 @@ _REJECT = {
     "cancel this booking",
     "no do not book",
     "dont book it",
+    "never mind",
+    "nevermind",
+    "stop",
+    "forget it",
+    "leave it",
+    "dont do that",
+    "do not do that",
 }
 _CHANGE = {
     "change",
@@ -44,6 +51,11 @@ _NATURAL_NEGATIVES = {
     "dont book it",
     "do not book",
     "cancel this booking",
+    "never mind",
+    "nevermind",
+    "stop",
+    "forget it",
+    "leave it",
 }
 
 

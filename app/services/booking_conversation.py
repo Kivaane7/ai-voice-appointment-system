@@ -66,11 +66,13 @@ class BookingConversationService:
         organisation_slug: str,
         business_timezone: str,
         result_limit: int = 5,
+        demo_phone_region: str | None = None,
         now_factory: Callable[[], datetime] | None = None,
     ) -> None:
         self._organisation_slug = organisation_slug
         self._timezone = ZoneInfo(business_timezone)
         self._result_limit = max(1, min(result_limit, 50))
+        self._demo_phone_region = demo_phone_region
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
 
     @staticmethod
@@ -97,6 +99,23 @@ class BookingConversationService:
     def _is_simple_affirmative(message: str) -> bool:
         normalized = " ".join(message.casefold().strip(" .!?").split())
         return normalized in {"yes", "yeah", "yep", "sure", "okay", "ok"}
+
+    @staticmethod
+    def _is_abandon_intent(message: str) -> bool:
+        normalized = " ".join(
+            message.casefold().replace("don't", "dont").strip(" .!?").split()
+        )
+        return normalized in {
+            "never mind",
+            "nevermind",
+            "stop",
+            "forget it",
+            "leave it",
+            "dont do that",
+            "do not do that",
+            "cancel",
+            "cancel it",
+        }
 
     @staticmethod
     def _looks_like_slot_selection(message: str) -> bool:
@@ -402,8 +421,12 @@ class BookingConversationService:
             text,
             generic_normalize=normalize_customer_phone,
             policy=PhonePolicy(
-                demo_phone_region=settings.demo_phone_region,
-                demo_organisation_slug=settings.demo_organisation_slug,
+                demo_phone_region=self._demo_phone_region
+                if self._demo_phone_region is not None
+                else settings.demo_phone_region,
+                demo_organisation_slug=self._organisation_slug
+                if self._demo_phone_region is not None
+                else settings.demo_organisation_slug,
                 organisation_slug=self._organisation_slug,
             ),
         )
@@ -411,9 +434,15 @@ class BookingConversationService:
     @staticmethod
     def _customer_name(message: str) -> str:
         normalized = re.sub(
-            r"^\s*(?:my name is|i am|i'm)\s+",
+            r"^\s*(?:my name is|i am|i'm|use)\s+",
             "",
             message,
+            flags=re.IGNORECASE,
+        )
+        normalized = re.sub(
+            r"\s+instead\s*$",
+            "",
+            normalized,
             flags=re.IGNORECASE,
         )
         return parse_customer_name_field(
@@ -776,6 +805,11 @@ class BookingConversationService:
         state = BookingFlowState.model_validate(current_state or {})
         discovery = BookingFlowState.model_validate(discovery_state or {})
         continued_from_displayed_options = False
+        if state.active and self._is_abandon_intent(user_message):
+            return BookingConversationResult(
+                "Okay. I stopped this booking. No appointment was created.",
+                BookingFlowState.new_conversation(),
+            )
         unsupported = self._unsupported_lifecycle_response(user_message)
         if unsupported is not None and not state.active:
             return BookingConversationResult(unsupported, state)
@@ -1223,9 +1257,13 @@ class BookingConversationService:
             )
 
         if state.customer_phone is None:
+            phone_input = user_message
+            phone_match = _PHONE_PATTERN.search(user_message)
+            if phone_match is not None:
+                phone_input = phone_match.group(0)
             try:
                 customer_phone = parse_phone_field(
-                    user_message,
+                    phone_input,
                     lambda raw: self._validate_and_normalize_phone(raw, state),
                 )
             except (CustomerInputError, ValueError):

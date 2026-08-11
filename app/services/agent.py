@@ -215,6 +215,164 @@ class ConversationAgentService:
             )
         return updates
 
+    @staticmethod
+    def _clear_all_mutation_state() -> dict[str, object]:
+        """Return a graph update that removes all active mutation state."""
+
+        return {
+            "pending_booking_proposal": None,
+            "pending_cancellation_proposal": None,
+            "pending_reschedule_proposal": None,
+            "booking_flow": BookingFlowState.new_conversation().model_dump(
+                mode="json"
+            ),
+            "booking_discovery": None,
+            "cancellation_flow": CancellationFlowState.new_conversation().model_dump(
+                mode="json"
+            ),
+            "reschedule_flow": RescheduleFlowState.new_conversation().model_dump(
+                mode="json"
+            ),
+        }
+
+    @staticmethod
+    def _is_abandon_intent(message: str) -> bool:
+        normalized = " ".join(
+            message.casefold().replace("don't", "dont").strip(" .!?").split()
+        )
+        return normalized in {
+            "never mind",
+            "nevermind",
+            "stop",
+            "forget it",
+            "leave it",
+            "dont do that",
+            "do not do that",
+        }
+
+    @staticmethod
+    def _booking_correction_kind(message: str) -> str | None:
+        normalized = " ".join(
+            message.casefold().replace("don't", "dont").strip(" .!?").split()
+        )
+        if re.search(r"\b(phone|number)\b.*\b(wrong|change|update|correct)\b", normalized):
+            return "PHONE"
+        if re.search(r"\b(change|update|correct)\b.*\b(phone|number)\b", normalized):
+            return "PHONE"
+        if re.search(r"\b(use|change|update|correct)\b.*\bname\b", normalized):
+            return "NAME"
+        if re.search(r"\bname\b.*\b(wrong|change|update|correct)\b", normalized):
+            return "NAME"
+        if normalized.startswith("use ") and normalized.endswith(" instead"):
+            return "NAME"
+        return None
+
+    def _handle_pending_booking_correction(
+        self,
+        *,
+        session: Session,
+        thread_id: str,
+        user_message: str,
+        graph_config: dict[str, object],
+        history: list[HistoryMessage],
+        booking_flow: object,
+        pending_proposal: object,
+    ) -> dict[str, object] | None:
+        """Handle deterministic customer corrections during booking HITL."""
+
+        if self._booking_conversation is None or not isinstance(
+            pending_proposal, dict
+        ):
+            return None
+        correction_kind = self._booking_correction_kind(user_message)
+        if correction_kind is None:
+            return None
+
+        proposal_id = pending_proposal.get("proposal_id")
+        self._graph.invoke(
+            Command(
+                resume={
+                    "decision": "REJECT",
+                    "proposal_id": proposal_id,
+                }
+            ),
+            config=graph_config,
+        )
+        corrected = BookingFlowState.model_validate(booking_flow or {})
+        updates: dict[str, object] = {
+            "proposal": None,
+            "confirmation_state": None,
+        }
+        if correction_kind == "PHONE":
+            updates["customer_phone"] = None
+        else:
+            updates["customer_name"] = None
+            updates["identity_name_conflict"] = False
+        corrected = corrected.model_copy(update=updates, deep=True)
+
+        has_phone_text = bool(
+            re.search(
+                r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])",
+                user_message,
+            )
+        )
+        has_name_text = bool(
+            re.search(
+                r"\b(?:use|name is|i am|i'm)\b\s+[A-Za-z][A-Za-z .'-]+",
+                user_message,
+                flags=re.IGNORECASE,
+            )
+        )
+        should_collect_now = (
+            correction_kind == "PHONE"
+            and has_phone_text
+            or correction_kind == "NAME"
+            and has_name_text
+        )
+        graph_input: dict[str, object] = {
+            "history": history,
+            "user_message": user_message,
+            "include_introduction": False,
+        }
+        graph_input.update(self._empty_mutation_state("BOOK"))
+        if should_collect_now:
+            booking_turn = self._booking_conversation.process(
+                session=session,
+                thread_id=thread_id,
+                user_message=user_message,
+                current_state=corrected,
+            )
+            if booking_turn is not None:
+                graph_input.update(
+                    {
+                        "booking_flow": booking_turn.booking_flow.model_dump(
+                            mode="json"
+                        ),
+                        "application_response": booking_turn.response,
+                        "pending_booking_proposal": (
+                            booking_turn.pending_proposal.model_dump(mode="json")
+                            if booking_turn.pending_proposal is not None
+                            else None
+                        ),
+                        "booking_events": [],
+                    }
+                )
+                return self._graph.invoke(graph_input, config=graph_config)
+
+        graph_input.update(
+            {
+                "booking_flow": corrected.model_dump(mode="json"),
+                "application_response": (
+                    "What phone number should I use for the booking?"
+                    if correction_kind == "PHONE"
+                    else "What name should I use for this appointment?"
+                ),
+                "pending_booking_proposal": None,
+                "booking_events": [],
+            }
+        )
+        return self._graph.invoke(graph_input, config=graph_config)
+
     def respond(
         self,
         user_message: str,
@@ -283,7 +441,22 @@ class ConversationAgentService:
                 if has_pending_interrupt and pending_proposal is not None
                 else None
             )
+            prehandled_graph_output = (
+                self._handle_pending_booking_correction(
+                    session=session,
+                    thread_id=str(conversation.thread_id),
+                    user_message=user_message,
+                    graph_config=graph_config,
+                    history=history,
+                    booking_flow=snapshot_values.get("booking_flow"),
+                    pending_proposal=pending_proposal,
+                )
+                if has_pending_interrupt and pending_proposal is not None
+                else None
+            )
             if (
+                prehandled_graph_output is None
+                and
                 has_pending_interrupt
                 and switch_intent is not None
                 and active_interrupt_intent is not None
@@ -330,7 +503,9 @@ class ConversationAgentService:
             elif has_pending_interrupt:
                 event.event_type = "booking_confirmation_resume"
                 event.node_name = "await_booking_confirmation"
-            if has_pending_interrupt and pending_reschedule is not None:
+            if prehandled_graph_output is not None:
+                graph_output = prehandled_graph_output
+            elif has_pending_interrupt and pending_reschedule is not None:
                 reschedule_flow = snapshot_values.get("reschedule_flow")
                 decision = decide_reschedule_with_context(
                     user_message,

@@ -66,6 +66,21 @@ class CancellationConversationService:
         )
 
     @staticmethod
+    def _is_abandon_intent(message: str) -> bool:
+        normalized = " ".join(
+            message.casefold().replace("don't", "dont").strip(" .!?").split()
+        )
+        return normalized in {
+            "never mind",
+            "nevermind",
+            "stop",
+            "forget it",
+            "leave it",
+            "dont do that",
+            "do not do that",
+        }
+
+    @staticmethod
     def _extract_reference(message: str) -> str | None:
         try:
             return normalize_public_reference(message)
@@ -200,6 +215,11 @@ class CancellationConversationService:
         current_state: dict[str, object] | CancellationFlowState | None,
     ) -> CancellationConversationResult | None:
         state = CancellationFlowState.model_validate(current_state or {})
+        if state.active and self._is_abandon_intent(user_message):
+            return CancellationConversationResult(
+                "Okay, I won't cancel the appointment.",
+                CancellationFlowState.new_conversation(),
+            )
         if not state.active:
             if not self._is_cancellation_intent(user_message):
                 return None

@@ -19,7 +19,20 @@ _CONFIRM = {
     "cancel it",
     "proceed",
 }
-_REJECT = {"no", "no thanks", "keep it", "dont cancel", "do not cancel"}
+_REJECT = {
+    "no",
+    "no thanks",
+    "keep it",
+    "dont cancel",
+    "do not cancel",
+    "never mind",
+    "nevermind",
+    "stop",
+    "forget it",
+    "leave it",
+    "dont do that",
+    "do not do that",
+}
 
 
 def _normalize(value: str) -> str:

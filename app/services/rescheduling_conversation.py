@@ -78,6 +78,21 @@ class RescheduleConversationService:
         )
 
     @staticmethod
+    def _is_abandon_intent(message: str) -> bool:
+        normalized = " ".join(
+            message.casefold().replace("don't", "dont").strip(" .!?").split()
+        )
+        return normalized in {
+            "never mind",
+            "nevermind",
+            "stop",
+            "forget it",
+            "leave it",
+            "dont do that",
+            "do not do that",
+        }
+
+    @staticmethod
     def _extract_reference(message: str) -> str | None:
         try:
             return normalize_public_reference(message)
@@ -452,6 +467,11 @@ class RescheduleConversationService:
         current_state: dict[str, object] | RescheduleFlowState | None,
     ) -> RescheduleConversationResult | None:
         state = RescheduleFlowState.model_validate(current_state or {})
+        if state.active and self._is_abandon_intent(user_message):
+            return RescheduleConversationResult(
+                "Okay, I won't make that change.",
+                RescheduleFlowState.new_conversation(),
+            )
         if not state.active:
             if not self._is_reschedule_intent(user_message):
                 return None

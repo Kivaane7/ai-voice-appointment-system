@@ -581,8 +581,8 @@ def build_conversation_graph(
         )
         return {
             "response": (
-                "I have not rescheduled the appointment. "
-                "Your current appointment remains unchanged."
+                "Okay, I won't make that change. Would you like to choose "
+                "another date or time?"
             ),
             "reschedule_flow": updated.model_dump(mode="json"),
             "pending_reschedule_proposal": None,
@@ -688,7 +688,7 @@ def build_conversation_graph(
             deep=True,
         )
         return {
-            "response": "I have not cancelled the appointment.",
+            "response": "Okay, I won't cancel the appointment.",
             "cancellation_flow": updated.model_dump(mode="json"),
             "pending_cancellation_proposal": None,
             "cancellation_events": [
@@ -830,7 +830,7 @@ def build_conversation_graph(
             deep=True,
         )
         return {
-            "response": "I have not created the appointment.",
+            "response": "Okay. What would you like to change?",
             "booking_flow": updated.model_dump(mode="json"),
             "pending_booking_proposal": None,
             "booking_events": [

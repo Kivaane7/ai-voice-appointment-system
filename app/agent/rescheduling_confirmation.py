@@ -24,6 +24,13 @@ _REJECT = {
     "keep my current appointment",
     "dont reschedule",
     "do not reschedule",
+    "never mind",
+    "nevermind",
+    "stop",
+    "forget it",
+    "leave it",
+    "dont do that",
+    "do not do that",
 }
 
 

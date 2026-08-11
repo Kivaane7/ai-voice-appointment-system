@@ -948,7 +948,7 @@ def test_negative_or_ambiguous_confirmation_never_writes(
     if decision == "maybe":
         assert "Please say" in result.response
     else:
-        assert "not rescheduled" in result.response
+        assert "won't make that change" in result.response
 
 
 def test_different_source_same_target_concurrency_allows_exactly_one(

@@ -163,6 +163,7 @@ def booking_runtime(settings: Settings, session_factory):
             organisation_slug=settings.demo_organisation_slug,
             business_timezone=settings.demo_business_timezone,
             result_limit=5,
+            demo_phone_region=settings.demo_phone_region,
             now_factory=lambda: FIXED_NOW,
         ),
     )
@@ -188,6 +189,7 @@ def postgres_booking_runtime(settings: Settings, session_factory):
             organisation_slug=settings.demo_organisation_slug,
             business_timezone=settings.demo_business_timezone,
             result_limit=5,
+            demo_phone_region=settings.demo_phone_region,
             now_factory=lambda: FIXED_NOW,
         ),
     )
@@ -249,6 +251,7 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
             organisation_slug=settings.demo_organisation_slug,
             business_timezone=settings.demo_business_timezone,
             result_limit=5,
+            demo_phone_region=settings.demo_phone_region,
             now_factory=lambda: FIXED_NOW,
         ),
     )
@@ -775,7 +778,7 @@ def test_rejection_and_invalid_ordinal_create_no_appointment() -> None:
                     == flow.proposal.idempotency_key
                 )
             )
-        assert rejected.response == "I have not created the appointment."
+        assert rejected.response == "Okay. What would you like to change?"
         assert count == 0
     finally:
         with factory.begin() as session:
@@ -1402,6 +1405,169 @@ def test_slot_out_of_range_does_not_select_hidden_availability() -> None:
         assert len(flow.displayed_options) <= 5
         assert flow.selected_slot is None
         assert flow.proposal is None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_pending_booking_phone_correction_preserves_slot_and_rebuilds_review() -> None:
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(
+            service,
+            factory,
+            phone="0774588691",
+            name="Kivaane Demo",
+        )
+        with factory() as session:
+            ask_phone = service.respond(
+                "the phone number is wrong",
+                session=session,
+                thread_id=turns["intent"].thread_id,
+            )
+            corrected = service.respond(
+                "change my phone to 0771112223",
+                session=session,
+                thread_id=turns["intent"].thread_id,
+            )
+
+        assert ask_phone.response == "What phone number should I use for the booking?"
+        assert "Please confirm these booking details" in corrected.response
+        assert "Phone: +94771112223" in corrected.response
+        assert "Service: Initial Consultation" in corrected.response
+        assert "Staff:" in corrected.response
+        snapshot = graph.get_state(
+            {"configurable": {"thread_id": turns["intent"].thread_id}}
+        )
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.selected_slot is not None
+        assert flow.customer_phone == "+94771112223"
+        assert snapshot.values["pending_booking_proposal"] is not None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_pending_booking_name_correction_preserves_slot_and_rebuilds_review() -> None:
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(
+            service,
+            factory,
+            phone="0774588691",
+            name="Kivaane Demo",
+        )
+        with factory() as session:
+            corrected = service.respond(
+                "use Kivaane Anton instead",
+                session=session,
+                thread_id=turns["intent"].thread_id,
+            )
+
+        assert "Please confirm these booking details" in corrected.response
+        assert "Customer: Kivaane Anton" in corrected.response
+        assert "Phone: +94774588691" in corrected.response
+        snapshot = graph.get_state(
+            {"configurable": {"thread_id": turns["intent"].thread_id}}
+        )
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.selected_slot is not None
+        assert flow.customer_name == "Kivaane Anton"
+        assert snapshot.values["pending_booking_proposal"] is not None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_never_mind_during_booking_clears_state_without_mutation() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            initial_count = session.scalar(select(func.count()).select_from(Appointment))
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond(
+                "Initial Consultation",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            stopped = service.respond(
+                "never mind",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            final_count = session.scalar(select(func.count()).select_from(Appointment))
+
+        assert stopped.response == "Okay. I stopped this booking. No appointment was created."
+        assert final_count == initial_count
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow == BookingFlowState.new_conversation()
+        assert snapshot.values.get("pending_booking_proposal") is None
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(

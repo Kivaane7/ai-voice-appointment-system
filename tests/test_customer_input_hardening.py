@@ -12,6 +12,8 @@ from app.agent.booking import (
     CustomerDraft,
     DisplayedSlotOption,
     SelectedSlot,
+    SlotSelectionError,
+    resolve_displayed_slot_option,
 )
 from app.agent.cancellation import (
     AppointmentCandidateSelectionError,
@@ -117,6 +119,12 @@ def test_customer_name_field_keeps_flexible_real_names(raw) -> None:
         "confirm",
         "cancel it",
         "first one",
+        "yes confirm",
+        "please confirm",
+        "earliest",
+        "latest",
+        "never mind",
+        "stop",
         "book it",
         "reschedule it",
     ],
@@ -170,6 +178,55 @@ def displayed_slot() -> DisplayedSlotOption:
         duration_minutes=60,
         generated_at=FIXED_NOW,
     )
+
+
+def displayed_slot_option(
+    ordinal: int,
+    *,
+    hour: int,
+    staff_name: str,
+    minute: int = 0,
+) -> DisplayedSlotOption:
+    start = datetime(2026, 8, 11, hour, minute, tzinfo=timezone.utc)
+    return DisplayedSlotOption(
+        ordinal=ordinal,
+        organisation_id=1,
+        service_id=2,
+        service_name="Initial Consultation",
+        staff_id=ordinal,
+        staff_name=staff_name,
+        location_id=4,
+        location_name="Main Office",
+        start_time=start,
+        end_time=start + timedelta(hours=1),
+        duration_minutes=60,
+        generated_at=FIXED_NOW,
+    )
+
+
+def test_slot_language_resolves_only_against_current_displayed_options() -> None:
+    first = displayed_slot_option(1, hour=9, staff_name="Asha Perera")
+    second = displayed_slot_option(2, hour=14, staff_name="Mina Silva")
+    third = displayed_slot_option(3, hour=16, staff_name="Nimal Perera")
+
+    assert resolve_displayed_slot_option("earliest", [first, second, third]) == first
+    assert resolve_displayed_slot_option("latest", [first, second, third]) == third
+    assert resolve_displayed_slot_option("first available", [first, second, third]) == first
+    assert resolve_displayed_slot_option("the available one", [second]) == second
+    assert resolve_displayed_slot_option("the 2 PM one", [first, second, third]) == second
+
+    with pytest.raises(SlotSelectionError):
+        resolve_displayed_slot_option("the available one", [first, second])
+    with pytest.raises(SlotSelectionError):
+        resolve_displayed_slot_option(
+            "the 2 PM one",
+            [
+                second,
+                displayed_slot_option(3, hour=14, staff_name="Asha Perera"),
+            ],
+        )
+    with pytest.raises(SlotSelectionError):
+        resolve_displayed_slot_option("slot 9", [first, second, third])
 
 
 def booking_proposal() -> BookingProposal:

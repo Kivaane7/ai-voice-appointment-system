@@ -224,11 +224,11 @@ def test_incomplete_flow_uses_normal_read_only_conversation_path() -> None:
 
 
 @pytest.mark.parametrize(
-    ("decision", "expected_response"),
-    [
-        ("REJECT", "I have not created the appointment."),
-        ("CHANGE", "No appointment was created."),
-    ],
+        ("decision", "expected_response"),
+        [
+            ("REJECT", "Okay. What would you like to change?"),
+            ("CHANGE", "No appointment was created."),
+        ],
 )
 def test_reject_and_change_resume_without_execution(
     decision: str,

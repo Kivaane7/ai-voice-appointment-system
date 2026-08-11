@@ -631,11 +631,42 @@ def resolve_displayed_slot_option(
             normalized,
         )
     )
+    available_one_requested = bool(
+        re.fullmatch(r"(?:the\s+)?available(?:\s+(?:slot|option|one))?", normalized)
+    )
     explicit_ordinals = {
         token_ordinal
         for token, token_ordinal in _ORDINALS.items()
         if re.search(rf"\b{re.escape(token)}\b", normalized)
     }
+    if available_one_requested:
+        if len(displayed_options) != 1:
+            raise SlotSelectionError("The available slot selection is ambiguous.")
+        return displayed_options[0]
+    time_match = re.search(
+        r"\b(?:the\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+(?:one|slot|option)?\b",
+        normalized,
+    )
+    if time_match is not None:
+        hour = int(time_match.group(1))
+        minute = int(time_match.group(2) or "0")
+        meridiem = time_match.group(3)
+        if hour < 1 or hour > 12 or minute > 59:
+            raise SlotSelectionError("The slot selection was not recognized.")
+        if meridiem == "pm" and hour != 12:
+            hour += 12
+        if meridiem == "am" and hour == 12:
+            hour = 0
+        time_matches = [
+            option
+            for option in displayed_options
+            if option.start_time.hour == hour and option.start_time.minute == minute
+        ]
+        if len(time_matches) == 1:
+            return time_matches[0]
+        if len(time_matches) > 1:
+            raise SlotSelectionError("The time selection is ambiguous.")
+        raise SlotSelectionError("The selected time was not displayed.")
     if last_requested and explicit_ordinals:
         raise SlotSelectionError("The slot selection was not recognized.")
     if last_requested:

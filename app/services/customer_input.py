@@ -164,10 +164,12 @@ def normalize_public_reference(value: str) -> str:
 
 _COMMAND_NAMES = {
     "yes",
+    "yes confirm",
     "yes please",
     "yeah",
     "yep",
     "confirm",
+    "please confirm",
     "confirm booking",
     "confirm cancellation",
     "confirm reschedule",
@@ -188,6 +190,14 @@ _COMMAND_NAMES = {
     "third",
     "third one",
     "last one",
+    "earliest",
+    "latest",
+    "never mind",
+    "stop",
+    "forget it",
+    "leave it",
+    "dont do that",
+    "do not do that",
     "the available one",
 }
 

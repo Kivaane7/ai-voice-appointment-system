@@ -79,6 +79,7 @@ def create_agent_runtime(
                 organisation_slug=settings.demo_organisation_slug,
                 business_timezone=settings.demo_business_timezone,
                 result_limit=settings.catalog_result_limit,
+                demo_phone_region=settings.demo_phone_region,
             ),
             cancellation_conversation=CancellationConversationService(
                 organisation_slug=settings.demo_organisation_slug,

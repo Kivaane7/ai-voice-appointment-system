@@ -602,7 +602,7 @@ def test_no_rejects_cancellation_without_write(cancellation_database) -> None:
             thread_id=first.thread_id,
         )
     assert "confirm" in proposal.response.casefold()
-    assert rejected.response == "I have not cancelled the appointment."
+    assert rejected.response == "Okay, I won't cancel the appointment."
     with factory() as session:
         assert session.scalar(
             select(Appointment.status).where(
