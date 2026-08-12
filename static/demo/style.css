@@ -654,6 +654,50 @@ input:focus {
   margin-top: 1px;
 }
 
+/* VOICE COMPLIANCE PANELS — kept in DOM for JS/test contracts, visually hidden */
+.voice-panel {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+  pointer-events: none;
+}
+
+/* Phone future panel — styled as proper pill buttons when visible */
+.phone-future-panel {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.phone-future-panel .btn {
+  background: var(--bg-chip);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 10px 20px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--border-pill);
+  transition: all 0.15s ease;
+}
+
+.phone-future-panel .btn:hover {
+  background: var(--bg-chip-hover);
+  border-color: var(--accent);
+}
+
 /* CIRCULAR CHANNEL BUTTONS */
 .voice-channels {
   display: flex;
@@ -691,6 +735,21 @@ input:focus {
   color: #FFFFFF;
   border-color: var(--accent-dark);
   box-shadow: 0 6px 20px rgba(49, 21, 124, 0.32);
+}
+
+/* Web Call in active LISTENING state — pulsing ring to indicate click-to-stop */
+.voice-circle-btn.listening .circle-icon {
+  background: #DC2626;
+  color: #FFFFFF;
+  border-color: #DC2626;
+  box-shadow: 0 6px 20px rgba(220, 38, 38, 0.36);
+  animation: orb-pulse 0.8s ease-in-out infinite alternate;
+}
+
+.voice-circle-btn.listening .circle-label::after {
+  content: ' • Stop';
+  color: #DC2626;
+  font-size: 11px;
 }
 
 .circle-label {

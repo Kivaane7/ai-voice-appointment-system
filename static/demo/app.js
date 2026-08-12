@@ -162,7 +162,10 @@
     }
     if (reason === "send" || reason === "new-conversation") {
       resetVoiceTranscriptBuffers();
-      hideVoiceTranscriptReview();
+      // Only hide transcript box on new-conversation; on send we stay in chat view anyway
+      if (reason === "new-conversation") {
+        hideVoiceTranscriptReview();
+      }
     }
   }
 
@@ -286,12 +289,20 @@
 
   function showVoiceControls(which) {
     // which: "idle" | "listening" | "transcript"
+    // Compliance panels (hidden via CSS visually; kept for test contract)
     if (voiceControlsIdle) voiceControlsIdle.hidden = (which !== "idle");
     if (voiceControlsListening) voiceControlsListening.hidden = (which !== "listening");
+    // Transcript bar is ALWAYS visible in web voice — never hidden by showVoiceControls
+    // Only new-conversation hides it (via hideVoiceTranscriptReview called from stopRecognitionFor)
     if (which === "listening" || which === "transcript") {
       showVoiceTranscriptReview();
-    } else {
-      hideVoiceTranscriptReview();
+    }
+    // Update Web Call button visual state to reflect active/stop vs start
+    if (btnVoiceChannelWeb) {
+      const isActive = (which === "listening");
+      btnVoiceChannelWeb.classList.toggle("listening", isActive);
+      btnVoiceChannelWeb.setAttribute("aria-label",
+        isActive ? "Stop listening" : "Start Web Voice session");
     }
   }
 
@@ -344,9 +355,16 @@
     if (panelWebVoice) panelWebVoice.hidden = !isWeb;
     if (panelPhoneCall) panelPhoneCall.hidden = isWeb;
 
-    if (isWeb && !isListening) {
-      setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
-      showVoiceControls("idle");
+    if (isWeb) {
+      // Show transcript bar immediately so it's always visible in Web Voice
+      showVoiceTranscriptReview();
+      if (!isListening) {
+        setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
+        showVoiceControls("idle");
+      }
+    } else {
+      // Phone channel — hide transcript bar
+      hideVoiceTranscriptReview();
     }
   }
 
@@ -419,16 +437,27 @@
       utterance.onend = function () {
         isAssistantSpeaking = false;
         if (currentMode === "voice") {
-          setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
-          showVoiceControls("idle");
+          setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
+          // Do not call showVoiceControls("idle") — that would hide the transcript bar
+          if (voiceControlsIdle) voiceControlsIdle.hidden = false;
+          if (voiceControlsListening) voiceControlsListening.hidden = true;
+          if (btnVoiceChannelWeb) {
+            btnVoiceChannelWeb.classList.remove("listening");
+            btnVoiceChannelWeb.setAttribute("aria-label", "Start Web Voice session");
+          }
         }
       };
 
       utterance.onerror = function () {
         isAssistantSpeaking = false;
         if (currentMode === "voice") {
-          setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
-          showVoiceControls("idle");
+          setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
+          if (voiceControlsIdle) voiceControlsIdle.hidden = false;
+          if (voiceControlsListening) voiceControlsListening.hidden = true;
+          if (btnVoiceChannelWeb) {
+            btnVoiceChannelWeb.classList.remove("listening");
+            btnVoiceChannelWeb.setAttribute("aria-label", "Start Web Voice session");
+          }
         }
       };
 
@@ -449,7 +478,7 @@
     if (isAssistantSpeaking) {
       isAssistantSpeaking = false;
       setVoiceOrbState("idle", "Ready when you are", "Starting microphone input.");
-      showVoiceControls("idle");
+      // Do NOT call showVoiceControls("idle") here — it would hide the transcript bar
     }
   }
 
@@ -581,7 +610,7 @@
 
     appendMessage("You", trimmed);
     if (messageInput) messageInput.value = "";
-    if (voiceTranscriptBox) voiceTranscriptBox.hidden = true;
+    // Do not hide voiceTranscriptBox here; it resets on send via resetVoiceTranscriptBuffers
     if (btnSend) btnSend.disabled = true;
     if (messageInput) messageInput.disabled = true;
 
@@ -729,7 +758,26 @@
 
   if (btnVoiceChannelWeb) {
     btnVoiceChannelWeb.addEventListener("click", function () {
-      showVoiceChannel("web");
+      if (currentVoiceChannel !== "web") {
+        showVoiceChannel("web");
+      }
+      // Web call button also acts as start/stop toggle
+      if (isListening) {
+        // Stop listening
+        manualListening = false;
+        clearVoiceTimers();
+        if (recognition) {
+          try { recognition.stop(); } catch (_) {}
+        }
+        if (voiceFinalTranscriptBuffer.trim()) {
+          showVoiceControls("transcript");
+        } else {
+          showVoiceControls("idle");
+          setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
+        }
+      } else {
+        startSpeaking();
+      }
     });
   }
 
