@@ -203,7 +203,13 @@ def test_unrelated_question_gets_controlled_receptionist_boundary() -> None:
 
 @pytest.mark.parametrize(
     "message",
-    ["who is vijay", "who is tamil nadu cm", "what is the capital of france"],
+    [
+        "who is vijay",
+        "who is tamil nadu cm",
+        "what is the capital of france",
+        "i want to know about vijay",
+        "tell me about vijay",
+    ],
 )
 def test_fresh_general_knowledge_questions_get_scope_boundary(message) -> None:
     response = ConversationAgentService._out_of_scope_response(message)
@@ -211,6 +217,22 @@ def test_fresh_general_knowledge_questions_get_scope_boundary(message) -> None:
     assert response is not None
     assert "appointments, services and availability" in response
     assert "book, view, cancel or reschedule" in response
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "what services do you have",
+        "what services do you offer",
+        "tell me your services",
+        "tell me about your services",
+        "show available services",
+        "what can I book",
+    ],
+)
+def test_service_catalog_phrases_are_not_out_of_scope(message) -> None:
+    assert ConversationAgentService._out_of_scope_response(message) is None
+    assert BookingConversationService._is_service_catalog_request(message) is True
 
 
 def test_unsupported_business_question_does_not_invent_information() -> None:

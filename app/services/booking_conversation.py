@@ -96,7 +96,12 @@ class BookingConversationService:
                 r"\b(?:what|which|list|show)\b.*\bservices?\b",
                 normalized,
             )
+            or re.search(
+                r"\btell\s+me\s+(?:about\s+)?(?:your\s+)?services?\b",
+                normalized,
+            )
             or re.search(r"\bservices?\b.*\b(?:offer|available)\b", normalized)
+            or re.search(r"\bwhat\s+can\s+i\s+book\b", normalized)
         )
 
     @staticmethod

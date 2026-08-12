@@ -304,6 +304,10 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
                 "What services do you offer?",
                 session=session,
             )
+            service_list_variant = service.respond(
+                "tell me about your services",
+                session=session,
+            )
             staff = service.respond(
                 "Initial Consultation",
                 session=session,
@@ -319,6 +323,9 @@ def test_readonly_discovery_hands_exact_last_slot_to_booking_flow() -> None:
                 session=session,
                 thread_id=services.thread_id,
             )
+
+        assert "Initial Consultation" in service_list_variant.response
+        assert "Document Review" in service_list_variant.response
 
         before_selection = graph.get_state(
             {"configurable": {"thread_id": services.thread_id}}
@@ -1892,6 +1899,11 @@ def test_booking_waiting_for_date_preserves_flow_on_unrelated_questions() -> Non
                 session=session,
                 thread_id=intent.thread_id,
             )
+            about_unrelated = service.respond(
+                "i want to know about vijay",
+                session=session,
+                thread_id=intent.thread_id,
+            )
             repeated_unrelated = service.respond(
                 "who is tamil nadu cm",
                 session=session,
@@ -1912,6 +1924,9 @@ def test_booking_waiting_for_date_preserves_flow_on_unrelated_questions() -> Non
         assert "focused on appointment-related help" in unrelated.response
         assert "Initial Consultation booking is still in progress" in unrelated.response
         assert "What date would you prefer" not in unrelated.response
+        assert "focused on appointment-related help" in about_unrelated.response
+        assert "Initial Consultation booking is still in progress" in about_unrelated.response
+        assert "What date would you prefer" not in about_unrelated.response
         assert "focused on appointment-related help" in repeated_unrelated.response
         assert "What date would you prefer" not in repeated_unrelated.response
         assert "I couldn't understand that date" in malformed_date.response

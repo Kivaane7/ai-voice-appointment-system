@@ -31,4 +31,15 @@ def appointment_scope_boundary_response(message: str) -> str | None:
         normalized,
     ):
         return _APPOINTMENT_SCOPE_BOUNDARY
+    if re.search(
+        r"\b(?:i\s+(?:want|wanna)\s+to\s+know\s+about|"
+        r"tell\s+me\s+about|can\s+you\s+tell\s+me\s+about)\b",
+        normalized,
+    ) and not re.search(
+        r"\b(services?|appointment|appointments|availability|available|"
+        r"book|booking|cancel|cancellation|reschedule|view|staff|"
+        r"business|office|hours?)\b",
+        normalized,
+    ):
+        return _APPOINTMENT_SCOPE_BOUNDARY
     return None
