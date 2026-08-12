@@ -20,6 +20,7 @@ EXPECTED_TABLES = {
     "appointments", "appointment_status_history", "appointment_holds"
 }
 EXPECTED_TABLES.add("appointment_operations")
+EXPECTED_TABLES.add("appointment_reminders")
 
 
 def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
@@ -31,7 +32,7 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "a1f2b3c4d5e6"
+    assert scripts.get_current_head() == "b7c9d8e1f2a3"
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:
@@ -58,6 +59,9 @@ def test_initial_migration_renders_postgresql_sql() -> None:
     assert "CREATE TABLE appointment_operations" in rendered_sql
     assert "uq_appointment_operations_idempotency_key" in rendered_sql
     assert "valid_appointment_operation_type" in rendered_sql
+    assert "CREATE TABLE appointment_reminders" in rendered_sql
+    assert "uq_appointment_reminders_idempotency_key" in rendered_sql
+    assert "valid_appointment_reminder_status" in rendered_sql
     assert "valid_appointment_operation_status" in rendered_sql
     assert "CREATE INDEX ix_appointment_operations_organisation_id" in rendered_sql
     assert "CREATE INDEX ix_appointment_operations_appointment_id" in rendered_sql

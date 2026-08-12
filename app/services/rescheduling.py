@@ -23,6 +23,7 @@ from app.db.models.appointment import (
     StaffService,
 )
 from app.services.availability import AvailabilityService
+from app.services.reminders import ReminderService
 
 RescheduleResultStatus = Literal[
     "SUCCESS",
@@ -60,10 +61,14 @@ class RescheduleExecutionService:
         *,
         now_factory: Callable[[], datetime] | None = None,
         result_limit: int = 3,
+        reminder_service: ReminderService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
         self._result_limit = max(1, min(result_limit, 3))
+        self._reminder_service = reminder_service or ReminderService(
+            now_factory=self._now_factory
+        )
 
     def execute(self, proposal: RescheduleProposal) -> RescheduleResult:
         try:
@@ -171,6 +176,14 @@ class RescheduleExecutionService:
                 operation.result_appointment_id = replacement.id
                 operation.status = "SUCCEEDED"
                 operation.completed_at = self._now_factory()
+                self._reminder_service.invalidate_for_appointment(
+                    session,
+                    organisation_id=source.organisation_id,
+                    appointment_id=source.id,
+                    status="CANCELLED",
+                    reason="Appointment was rescheduled.",
+                )
+                self._reminder_service.create_for_appointment(session, replacement)
                 session.commit()
             except DBAPIError as error:
                 session.rollback()

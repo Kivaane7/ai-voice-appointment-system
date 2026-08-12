@@ -13,6 +13,7 @@ from app.db.models import (
     AIMessage,
     Appointment,
     AppointmentHold,
+    AppointmentReminder,
     AppointmentStatusHistory,
     AvailabilityRule,
     BlockedPeriod,

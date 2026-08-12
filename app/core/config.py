@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # 0771234567 and normalize them to +94771234567 for the demo tenant.
     demo_phone_region: str | None = None
     catalog_result_limit: int = Field(default=10, ge=1, le=50)
+    reminder_lead_time_hours: int = Field(default=24, ge=0, le=24 * 30)
     database_url: SecretStr | None = None
     test_database_url: SecretStr | None = None
     database_echo: bool = False

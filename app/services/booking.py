@@ -27,6 +27,7 @@ from app.db.models.appointment import (
     StaffService,
 )
 from app.db.models.tenancy import Organisation
+from app.services.reminders import ReminderService
 
 BookingResultStatus = Literal[
     "SUCCESS",
@@ -78,9 +79,13 @@ class BookingExecutionService:
         session_factory: sessionmaker[Session],
         *,
         now_factory: Callable[[], datetime] | None = None,
+        reminder_service: ReminderService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
+        self._reminder_service = reminder_service or ReminderService(
+            now_factory=self._now_factory
+        )
 
     def execute(self, proposal: BookingProposal) -> BookingResult:
         """Return success only after the appointment transaction commits."""
@@ -130,6 +135,7 @@ class BookingExecutionService:
                         reason="Created from confirmed booking proposal.",
                     )
                 )
+                self._reminder_service.create_for_appointment(session, appointment)
                 session.commit()
             except BookingValidationError:
                 session.rollback()

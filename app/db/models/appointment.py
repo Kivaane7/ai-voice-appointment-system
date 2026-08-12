@@ -34,6 +34,14 @@ APPOINTMENT_STATUSES = (
     "RESCHEDULED",
 )
 BLOCKING_APPOINTMENT_STATUSES = ("PENDING", "CONFIRMED")
+REMINDER_STATUSES = (
+    "PENDING",
+    "PROCESSING",
+    "SENT",
+    "FAILED",
+    "SKIPPED",
+    "CANCELLED",
+)
 
 
 class Location(Base):
@@ -341,6 +349,77 @@ class AppointmentOperation(Base):
         server_default=func.now(),
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AppointmentReminder(Base):
+    """Durable tenant-scoped reminder workflow state for one appointment."""
+
+    __tablename__ = "appointment_reminders"
+    __table_args__ = (
+        CheckConstraint(
+            "reminder_type IN ('APPOINTMENT_START')",
+            name="valid_appointment_reminder_type",
+        ),
+        CheckConstraint(
+            "channel IN ('LOG')",
+            name="valid_appointment_reminder_channel",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED', 'SKIPPED', 'CANCELLED')",
+            name="valid_appointment_reminder_status",
+        ),
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="non_negative_appointment_reminder_attempt_count",
+        ),
+        UniqueConstraint(
+            "idempotency_key",
+            name="uq_appointment_reminders_idempotency_key",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    appointment_id: Mapped[int] = mapped_column(
+        ForeignKey("appointments.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    reminder_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="PENDING",
+        server_default="PENDING",
+        index=True,
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False)
+    attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
 
 
 class AppointmentStatusHistory(Base):

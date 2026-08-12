@@ -20,6 +20,7 @@ from app.db.models.appointment import (
     Staff,
 )
 from app.db.models.tenancy import Organisation
+from app.services.reminders import ReminderService
 
 
 class CancellationVerificationService:
@@ -154,9 +155,13 @@ class CancellationExecutionService:
         session_factory: sessionmaker[Session],
         *,
         now_factory: Callable[[], datetime] | None = None,
+        reminder_service: ReminderService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
+        self._reminder_service = reminder_service or ReminderService(
+            now_factory=self._now_factory
+        )
 
     def execute(self, proposal: CancellationProposal) -> CancellationResult:
         try:
@@ -219,6 +224,13 @@ class CancellationExecutionService:
                 )
                 operation.status = "SUCCEEDED"
                 operation.completed_at = self._now_factory()
+                self._reminder_service.invalidate_for_appointment(
+                    session,
+                    organisation_id=appointment.organisation_id,
+                    appointment_id=appointment.id,
+                    status="CANCELLED",
+                    reason="Appointment was cancelled.",
+                )
                 session.commit()
             except DBAPIError:
                 session.rollback()
