@@ -130,6 +130,13 @@ class ConversationAgentService:
     @staticmethod
     def _explicit_operation_intent(message: str) -> str | None:
         normalized = " ".join(message.casefold().split())
+        normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
+        normalized = re.sub(
+            r"\b(?:reschdeule|rescedule|reshedule|resheddule)\b",
+            "reschedule",
+            normalized,
+        )
+        normalized = re.sub(r"\b(?:bok|boook|boking)\b", "booking", normalized)
         if (
             re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
@@ -143,8 +150,8 @@ class ConversationAgentService:
         ):
             return "RESCHEDULE"
         if (
-            re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
-            or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
+            re.search(r"\b(book|booking|schedule|make)\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(book|booking|schedule)\b", normalized)
         ):
             return "BOOK"
         return None
@@ -152,6 +159,13 @@ class ConversationAgentService:
     @staticmethod
     def _explicit_operation_intents(message: str) -> set[str]:
         normalized = " ".join(message.casefold().split())
+        normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
+        normalized = re.sub(
+            r"\b(?:reschdeule|rescedule|reshedule|resheddule)\b",
+            "reschedule",
+            normalized,
+        )
+        normalized = re.sub(r"\b(?:bok|boook|boking)\b", "booking", normalized)
         intents: set[str] = set()
         if (
             re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
@@ -166,12 +180,50 @@ class ConversationAgentService:
         ):
             intents.add("RESCHEDULE")
         if (
-            re.search(r"\b(book|schedule|make)\b.*\bappointment\b", normalized)
-            or re.search(r"\bappointment\b.*\b(book|schedule)\b", normalized)
+            re.search(r"\b(book|booking|schedule|make)\b.*\bappointment\b", normalized)
+            or re.search(r"\bappointment\b.*\b(book|booking|schedule)\b", normalized)
             or re.search(r"\bbook\s+(?:another|new)\b", normalized)
         ):
             intents.add("BOOK")
         return intents
+
+    @staticmethod
+    def _short_greeting_response(message: str) -> str | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if normalized in {"hi", "hello", "hey", "good morning", "good afternoon", "good evening"}:
+            return "Hello! How can I help you today?"
+        return None
+
+    @staticmethod
+    def _neutral_acknowledgement_response(message: str) -> str | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if normalized in {"ok", "okay", "alright", "got it", "cool", "thanks", "thank you"}:
+            return "You're welcome. I can help with services, availability, booking, viewing, cancellation, or rescheduling."
+        return None
+
+    @staticmethod
+    def _out_of_scope_response(message: str) -> str | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if re.search(
+            r"\b(football|cricket|match|score|weather|news|president|movie|"
+            r"recipe|joke|capital of|stock|bitcoin)\b",
+            normalized,
+        ):
+            return (
+                "I'm here to help with appointments, services and availability. "
+                "I can help you book, view, cancel or reschedule an appointment."
+            )
+        if re.search(
+            r"\b(policy|policies|preparation|prepare|bring|documents?|faq|"
+            r"terms|refund|pricing|price)\b",
+            normalized,
+        ) and not re.search(r"\b(services?|availability|appointment|book|cancel|reschedule|view)\b", normalized):
+            return (
+                "I don't have verified information for that yet. I can help with "
+                "services, availability, booking, viewing appointments, "
+                "cancellation, and rescheduling."
+            )
+        return None
 
     @staticmethod
     def _conflicting_mutation_response(message: str) -> str | None:
@@ -222,19 +274,23 @@ class ConversationAgentService:
         operation = last_result.get("operation_type")
         normalized = " ".join(message.casefold().strip(" .!?").split())
         if operation == "BOOK" and re.search(
-            r"\b(did you book|is it booked|was my appointment created)\b",
+            r"\b(did it go through|did you book|what did i just book|"
+            r"what is the reference|what time is it|is it booked|"
+            r"was my appointment created)\b",
             normalized,
         ):
             reference = last_result.get("appointment_reference")
             return f"Yes. Your appointment is confirmed. Reference: {reference}."
         if operation == "CANCEL" and re.search(
-            r"\b(is it cancelled|did you cancel|cancelled now|what happened to it)\b",
+            r"\b(is it cancelled|did you cancel|cancelled now|"
+            r"is that appointment gone|what happened to it)\b",
             normalized,
         ):
             reference = last_result.get("appointment_reference")
             return f"Yes. Appointment {reference} is cancelled."
         if operation == "RESCHEDULE" and re.search(
-            r"\b(did you reschedule|did it move|new appointment confirmed)\b",
+            r"\b(did you reschedule|what time is it now|"
+            r"what is the new reference|did it move|new appointment confirmed)\b",
             normalized,
         ):
             reference = last_result.get("replacement_reference")
@@ -671,6 +727,13 @@ class ConversationAgentService:
                 deterministic_response = (
                     self._conflicting_mutation_response(user_message)
                     or self._human_handoff_response(user_message)
+                    or (
+                        self._short_greeting_response(user_message)
+                        if not include_introduction
+                        else None
+                    )
+                    or self._neutral_acknowledgement_response(user_message)
+                    or self._out_of_scope_response(user_message)
                 )
                 graph_input: dict[str, object] = {
                     "history": history,

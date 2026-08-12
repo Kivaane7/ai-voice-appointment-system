@@ -405,6 +405,45 @@ def test_phone_first_reschedule_and_compound_target(
     assert state.displayed_options
 
 
+def test_reschedule_informational_interruption_preserves_replacement_candidates(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    graph, service = runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to reschedule my appointment.", session=session)
+        service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        availability = service.respond(
+            "move it to tomorrow afternoon",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        duration = service.respond(
+            "How long is this service?",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        selected = service.respond(
+            "choose three",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert "available replacement times" in availability.response
+    assert duration.response == "Initial Consultation is 60 minutes."
+    assert "confirm this appointment reschedule" in selected.response
+    snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+    state = RescheduleFlowState.model_validate(snapshot.values["reschedule_flow"])
+    assert state.selected_slot is not None
+    assert state.selected_slot.displayed_option_fingerprint == (
+        state.displayed_options[2].fingerprint
+    )
+
+
 def test_reschedule_other_dates_preserves_verified_source(
     reschedule_database,
 ) -> None:

@@ -21,6 +21,7 @@
   let isSending = false;
   let recognition = null;
   let manualListening = false;
+  let isAssistantSpeaking = false;
   let voiceFinalTranscriptBuffer = "";
   let voiceRestartTimer = null;
   let voiceListeningTimeout = null;
@@ -409,12 +410,14 @@
       utterance.lang = "en-US";
 
       utterance.onstart = function () {
+        isAssistantSpeaking = true;
         if (currentMode === "voice") {
           setVoiceOrbState("speaking", "Speaking…", "Your receptionist is reading the response.");
         }
       };
 
       utterance.onend = function () {
+        isAssistantSpeaking = false;
         if (currentMode === "voice") {
           setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
           showVoiceControls("idle");
@@ -422,6 +425,7 @@
       };
 
       utterance.onerror = function () {
+        isAssistantSpeaking = false;
         if (currentMode === "voice") {
           setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
           showVoiceControls("idle");
@@ -437,6 +441,17 @@
   /* ─────────────────────────────────────────────────────────
      SPEECH RECOGNITION
   ───────────────────────────────────────────────────────── */
+
+  function cancelAssistantSpeechForBargeIn() {
+    if ("speechSynthesis" in window) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
+    if (isAssistantSpeaking) {
+      isAssistantSpeaking = false;
+      setVoiceOrbState("idle", "Ready when you are", "Starting microphone input.");
+      showVoiceControls("idle");
+    }
+  }
 
   function initSpeechRecognition() {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -645,6 +660,7 @@
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
+    isAssistantSpeaking = false;
     stopRecognitionFor("new-conversation");
 
     // Clear thread
@@ -672,9 +688,15 @@
   ───────────────────────────────────────────────────────── */
 
   function startSpeaking() {
-    if (recognition && !isListening) {
+    cancelAssistantSpeechForBargeIn();
+    clearVoiceTimers();
+    if (isListening) return;
+    if (!recognition) {
+      recognition = initSpeechRecognition();
+    }
+    if (recognition) {
       manualListening = true;
-      clearVoiceTimers();
+      resetVoiceTranscriptBuffers();
       try { recognition.start(); } catch (e) {
         console.warn("Recognition already started:", e);
       }

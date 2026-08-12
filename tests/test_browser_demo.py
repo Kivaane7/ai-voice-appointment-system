@@ -217,6 +217,45 @@ def test_demo_js_voice_lifecycle_timeout_restart_and_cleanup_contracts() -> None
         assert 'stopRecognitionFor("new-conversation");' in js_text
 
 
+def test_demo_start_speaking_cancels_tts_before_recognition() -> None:
+    """Explicit Start Speaking supports controlled barge-in without auto-listening."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "let isAssistantSpeaking = false;" in js_text
+        assert "function cancelAssistantSpeechForBargeIn()" in js_text
+        assert "window.speechSynthesis.cancel();" in js_text.split(
+            "function cancelAssistantSpeechForBargeIn()"
+        )[1].split("  function initSpeechRecognition()")[0]
+        start_block = js_text.split("function startSpeaking()")[1].split("  /*")[0]
+        assert "cancelAssistantSpeechForBargeIn();" in start_block
+        assert start_block.index("cancelAssistantSpeechForBargeIn();") < start_block.index(
+            "recognition.start();"
+        )
+        assert "if (isListening) return;" in start_block
+        assert "resetVoiceTranscriptBuffers();" in start_block
+        assert "sendMessage(" not in start_block
+
+
+def test_demo_new_conversation_clears_tts_and_speaking_state() -> None:
+    """New Conversation cancels speech synthesis and clears assistant-speaking state."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        reset_block = js_text.split("function resetConversation()")[1].split(
+            "  /*"
+        )[0]
+        assert "window.speechSynthesis.cancel();" in reset_block
+        assert "isAssistantSpeaking = false;" in reset_block
+        assert 'stopRecognitionFor("new-conversation");' in reset_block
+
+
 def test_demo_js_uses_text_content_for_messages() -> None:
     """Verify app.js uses textContent for message rendering to prevent XSS."""
 

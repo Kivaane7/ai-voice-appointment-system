@@ -126,11 +126,18 @@ class BookingConversationService:
         return bool(
             re.search(
                 r"\b(?:first|second|third|fourth|fifth|sixth|seventh|"
-                r"eighth|ninth|tenth|last|final)\b",
+                r"eighth|ninth|tenth|one|two|three|four|five|six|seven|"
+                r"eight|nine|ten|last|final)\b",
                 normalized,
             )
             or re.fullmatch(r"(?:option\s+|slot\s+)?\d+", normalized)
             or re.search(r"\b(?:option|slot)\s+\d+\b", normalized)
+            or re.search(
+                r"\b(?:choose|select|pick|number|go with|take|i ll take|"
+                r"i will take)\s+(?:option\s+|slot\s+|number\s+)?"
+                r"(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b",
+                normalized.replace("i'll", "i ll"),
+            )
         )
 
     @staticmethod
@@ -726,6 +733,37 @@ class BookingConversationService:
             booking_flow=updated,
         )
 
+    @staticmethod
+    def _informational_interruption_response(
+        message: str,
+        state: BookingFlowState,
+    ) -> str | None:
+        """Answer harmless slot-stage questions without clearing candidates."""
+
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if not state.displayed_options:
+            return None
+        if re.search(r"\b(how long|duration)\b", normalized):
+            option = state.displayed_options[0]
+            service = state.service_name or option.service_name
+            return f"{service} is {option.duration_minutes} minutes."
+        if re.search(r"\b(where|location|place)\b", normalized):
+            locations = {
+                option.location_name or "Not specified"
+                for option in state.displayed_options
+            }
+            if len(locations) == 1:
+                return f"The displayed appointment options are at {locations.pop()}."
+            return (
+                "The displayed appointment options have these locations: "
+                + ", ".join(sorted(locations))
+                + "."
+            )
+        if re.search(r"\b(who|staff|person|member)\b", normalized):
+            staff_names = sorted({option.staff_name for option in state.displayed_options})
+            return "The displayed appointment options are with: " + ", ".join(staff_names) + "."
+        return None
+
     def _create_proposal(
         self,
         session: Session,
@@ -1193,6 +1231,12 @@ class BookingConversationService:
             return self._display_availability(session, updated)
 
         if state.selected_slot is None:
+            informational = self._informational_interruption_response(
+                user_message,
+                state,
+            )
+            if informational is not None:
+                return BookingConversationResult(informational, state)
             try:
                 option = resolve_displayed_slot_option(
                     user_message.strip().rstrip(".!?"),

@@ -679,6 +679,78 @@ def test_booking_collection_uses_structured_slots_and_does_not_infer_morning() -
         )
 
         with factory() as session:
+            natural_thread = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            natural_services = service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=natural_thread.thread_id,
+            )
+            choose_three = service.respond(
+                "Choose three",
+                session=session,
+                thread_id=natural_thread.thread_id,
+            )
+            select_three_thread = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=select_three_thread.thread_id,
+            )
+            select_three = service.respond(
+                "select three",
+                session=session,
+                thread_id=select_three_thread.thread_id,
+            )
+            option_three_thread = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=option_three_thread.thread_id,
+            )
+            option_three = service.respond(
+                "option three",
+                session=session,
+                thread_id=option_three_thread.thread_id,
+            )
+            number_three_thread = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            service.respond(
+                "What services do you offer?",
+                session=session,
+                thread_id=number_three_thread.thread_id,
+            )
+            number_three = service.respond(
+                "number three",
+                session=session,
+                thread_id=number_three_thread.thread_id,
+            )
+
+        assert "3. Initial Consultation" in natural_services.response
+        assert choose_three.response == (
+            "What date would you prefer for Initial Consultation?"
+        )
+        assert select_three.response == (
+            "What date would you prefer for Initial Consultation?"
+        )
+        assert option_three.response == (
+            "What date would you prefer for Initial Consultation?"
+        )
+        assert number_three.response == (
+            "What date would you prefer for Initial Consultation?"
+        )
+
+        with factory() as session:
             date_without_service = service.respond(
                 "I want to book an appointment.",
                 session=session,
@@ -1305,6 +1377,94 @@ def test_compound_booking_and_customer_details_are_not_reasked() -> None:
         assert flow.customer_name == "Kivaane"
         assert flow.customer_phone == "+94774588691"
         assert flow.proposal is not None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_booking_informational_interruption_preserves_slot_candidates() -> None:
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            slots = service.respond(
+                "I want Initial Consultation tomorrow afternoon",
+                session=session,
+            )
+            duration = service.respond(
+                "How long is this service?",
+                session=session,
+                thread_id=slots.thread_id,
+            )
+            selected = service.respond(
+                "Choose three",
+                session=session,
+                thread_id=slots.thread_id,
+            )
+
+            location_thread = service.respond(
+                "I want Initial Consultation tomorrow afternoon",
+                session=session,
+            )
+            location = service.respond(
+                "where is this appointment?",
+                session=session,
+                thread_id=location_thread.thread_id,
+            )
+            second = service.respond(
+                "second one",
+                session=session,
+                thread_id=location_thread.thread_id,
+            )
+
+        assert "available appointment times" in slots.response
+        assert duration.response == "Initial Consultation is 60 minutes."
+        assert selected.response == "What name should I use for this appointment?"
+        snapshot = graph.get_state({"configurable": {"thread_id": slots.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.selected_slot is not None
+        assert flow.selected_slot.displayed_option_fingerprint == (
+            flow.displayed_options[2].fingerprint
+        )
+
+        assert "displayed appointment options are at" in location.response
+        assert second.response == "What name should I use for this appointment?"
+        location_snapshot = graph.get_state(
+            {"configurable": {"thread_id": location_thread.thread_id}}
+        )
+        location_flow = BookingFlowState.model_validate(
+            location_snapshot.values["booking_flow"]
+        )
+        assert location_flow.selected_slot is not None
+        assert location_flow.selected_slot.displayed_option_fingerprint == (
+            location_flow.displayed_options[1].fingerprint
+        )
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(

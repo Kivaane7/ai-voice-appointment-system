@@ -11,8 +11,13 @@ from app.agent.booking import (
     BookingProposal,
     CustomerDraft,
     DisplayedSlotOption,
+    DisplayedDateOption,
+    DisplayedServiceOption,
     SelectedSlot,
     SlotSelectionError,
+    CandidateSelectionError,
+    resolve_displayed_date_option,
+    resolve_displayed_service_option,
     resolve_displayed_slot_option,
 )
 from app.agent.confirmation import decide_confirmation_with_context
@@ -177,6 +182,65 @@ def test_human_handoff_is_truthful_for_demo(message) -> None:
     assert response is not None
     assert "can't transfer" in response
     assert "demo chat" in response
+
+
+def test_short_greeting_after_introduction_is_brief() -> None:
+    assert ConversationAgentService._short_greeting_response("Hello") == (
+        "Hello! How can I help you today?"
+    )
+
+
+def test_unrelated_question_gets_controlled_receptionist_boundary() -> None:
+    response = ConversationAgentService._out_of_scope_response(
+        "Who won the football match yesterday?"
+    )
+
+    assert response == (
+        "I'm here to help with appointments, services and availability. "
+        "I can help you book, view, cancel or reschedule an appointment."
+    )
+
+
+def test_unsupported_business_question_does_not_invent_information() -> None:
+    response = ConversationAgentService._out_of_scope_response(
+        "What is your refund policy?"
+    )
+
+    assert response is not None
+    assert "don't have verified information" in response
+    assert "RAG" not in response
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["ok", "okay", "alright", "got it", "cool", "thanks", "thank you"],
+)
+def test_neutral_acknowledgements_do_not_restart_stale_transaction(message) -> None:
+    response = ConversationAgentService._neutral_acknowledgement_response(message)
+
+    assert response is not None
+    assert "I can help with services" in response
+
+
+def test_completed_operation_followups_use_trusted_last_result() -> None:
+    assert ConversationAgentService._completed_followup_response(
+        "did it go through?",
+        {"operation_type": "BOOK", "appointment_reference": "APT-BOOK1234"},
+    ) == "Yes. Your appointment is confirmed. Reference: APT-BOOK1234."
+    assert ConversationAgentService._completed_followup_response(
+        "is that appointment gone?",
+        {"operation_type": "CANCEL", "appointment_reference": "APT-CANCEL1234"},
+    ) == "Yes. Appointment APT-CANCEL1234 is cancelled."
+    rescheduled = ConversationAgentService._completed_followup_response(
+        "what is the new reference?",
+        {
+            "operation_type": "RESCHEDULE",
+            "replacement_reference": "APT-NEW1234",
+            "starts_at": "2026-08-12T09:00:00+05:30",
+        },
+    )
+    assert rescheduled is not None
+    assert "New reference: APT-NEW1234" in rescheduled
 
 
 @pytest.mark.parametrize(
@@ -349,6 +413,87 @@ def appointment_candidate(
         status="CONFIRMED",
         display_timezone="Asia/Colombo",
     )
+
+
+def displayed_service_option(ordinal: int, service_name: str) -> DisplayedServiceOption:
+    return DisplayedServiceOption(
+        ordinal=ordinal,
+        organisation_id=1,
+        service_id=100 + ordinal,
+        service_name=service_name,
+        duration_minutes=30 + ordinal,
+    )
+
+
+def displayed_date_option(ordinal: int, selected_date: date) -> DisplayedDateOption:
+    return DisplayedDateOption(ordinal=ordinal, selected_date=selected_date)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "3",
+        "three",
+        "third",
+        "third one",
+        "the third one",
+        "option 3",
+        "option three",
+        "choose 3",
+        "choose three",
+        "select 3",
+        "select three",
+        "pick 3",
+        "pick three",
+        "number 3",
+        "number three",
+        "go with 3",
+        "go with three",
+        "I'll take 3",
+        "I'll take three",
+    ],
+)
+def test_natural_cardinal_variants_resolve_current_service_candidate(message) -> None:
+    services = [
+        displayed_service_option(1, "Document Review"),
+        displayed_service_option(2, "Follow-up Session"),
+        displayed_service_option(3, "Initial Consultation"),
+    ]
+
+    assert resolve_displayed_service_option(message, services) == services[2]
+
+
+def test_natural_cardinal_variants_resolve_current_date_slot_and_appointment_candidates() -> None:
+    dates = [
+        displayed_date_option(1, date(2026, 8, 11)),
+        displayed_date_option(2, date(2026, 8, 12)),
+        displayed_date_option(3, date(2026, 8, 13)),
+    ]
+    slots = [
+        displayed_slot_option(index, hour=8 + index, staff_name=f"Staff {index}")
+        for index in range(1, 4)
+    ]
+    appointments = [
+        appointment_candidate(1, "APT-FIRST1111"),
+        appointment_candidate(2, "APT-SECOND2222"),
+        appointment_candidate(3, "APT-THIRD3333"),
+    ]
+
+    assert resolve_displayed_date_option("choose two", dates) == dates[1]
+    assert resolve_displayed_slot_option("choose three", slots) == slots[2]
+    assert resolve_displayed_appointment_candidate("choose three", appointments) == appointments[2]
+
+
+def test_out_of_range_and_no_active_candidates_do_not_guess() -> None:
+    services = [
+        displayed_service_option(1, "Document Review"),
+        displayed_service_option(2, "Follow-up Session"),
+    ]
+
+    with pytest.raises(CandidateSelectionError):
+        resolve_displayed_service_option("choose three", services)
+    with pytest.raises(CandidateSelectionError):
+        resolve_displayed_service_option("choose three", [])
 
 
 def test_single_displayed_appointment_allows_this_one() -> None:

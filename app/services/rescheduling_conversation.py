@@ -492,6 +492,38 @@ class RescheduleConversationService:
         lines.append("Reply with first, second, third, earliest, latest, or the option number.")
         return RescheduleConversationResult("\n".join(lines), updated)
 
+    @staticmethod
+    def _informational_interruption_response(
+        message: str,
+        state: RescheduleFlowState,
+    ) -> str | None:
+        """Answer harmless replacement-slot questions without clearing state."""
+
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        if not state.displayed_options:
+            return None
+        if re.search(r"\b(how long|duration)\b", normalized):
+            option = state.displayed_options[0]
+            service = (
+                state.verified_appointment.service_name
+                if state.verified_appointment is not None
+                else option.service_name
+            )
+            return f"{service} is {option.duration_minutes} minutes."
+        if re.search(r"\b(where|location|place)\b", normalized):
+            locations = {
+                option.location_name or "Not specified"
+                for option in state.displayed_options
+            }
+            if len(locations) == 1:
+                return f"The displayed replacement options are at {locations.pop()}."
+            return (
+                "The displayed replacement options have these locations: "
+                + ", ".join(sorted(locations))
+                + "."
+            )
+        return None
+
     def _proposal(
         self,
         *,
@@ -690,6 +722,12 @@ class RescheduleConversationService:
             )
 
         if state.selected_slot is None:
+            informational = self._informational_interruption_response(
+                user_message,
+                state,
+            )
+            if informational is not None:
+                return RescheduleConversationResult(informational, state)
             try:
                 option = resolve_displayed_slot_option(
                     user_message.strip().rstrip(".!?"),
