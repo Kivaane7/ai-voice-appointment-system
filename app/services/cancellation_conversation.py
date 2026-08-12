@@ -18,6 +18,7 @@ from app.agent.cancellation import (
 )
 from app.core.config import get_settings
 from app.services.cancellation import CancellationVerificationService
+from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.customer_input import (
     CustomerInputError,
     PhonePolicy,
@@ -330,6 +331,15 @@ class CancellationConversationService:
             ),
         )
 
+    @staticmethod
+    def _out_of_scope_interruption_response(message: str) -> str | None:
+        if appointment_scope_boundary_response(message) is None:
+            return None
+        return (
+            "I'm focused on appointment-related help, so I can't help with that. "
+            "Your cancellation request is still in progress whenever you're ready to continue."
+        )
+
     def process(
         self,
         *,
@@ -386,6 +396,9 @@ class CancellationConversationService:
             deep=True,
         )
         if reference is None and phone is None:
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return CancellationConversationResult(out_of_scope, state)
             return CancellationConversationResult(
                 "Please provide your appointment reference or the phone number used for the booking.",
                 state,
@@ -407,6 +420,9 @@ class CancellationConversationService:
                 state=state,
             )
         if phone is None:
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return CancellationConversationResult(out_of_scope, state)
             return CancellationConversationResult(
                 "What phone number was used for the appointment?",
                 state,

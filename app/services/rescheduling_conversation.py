@@ -26,6 +26,7 @@ from app.agent.cancellation import (
 from app.core.config import get_settings
 from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
+from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.customer_input import CustomerInputError, parse_natural_date, parse_phone_field
 from app.services.customer_input import PhonePolicy, normalize_configured_phone, normalize_public_reference
 from app.services.display_formatting import friendly_date, friendly_time_range
@@ -524,6 +525,15 @@ class RescheduleConversationService:
             )
         return None
 
+    @staticmethod
+    def _out_of_scope_interruption_response(message: str) -> str | None:
+        if appointment_scope_boundary_response(message) is None:
+            return None
+        return (
+            "I'm focused on appointment-related help, so I can't help with that. "
+            "Your reschedule request is still in progress whenever you're ready to continue."
+        )
+
     def _proposal(
         self,
         *,
@@ -650,6 +660,9 @@ class RescheduleConversationService:
             deep=True,
         )
         if reference is None:
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return RescheduleConversationResult(out_of_scope, state)
             if phone is not None:
                 appointments = verifier.find_future_active_by_phone(
                     normalized_phone=phone,
@@ -667,6 +680,9 @@ class RescheduleConversationService:
                 state,
             )
         if phone is None:
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return RescheduleConversationResult(out_of_scope, state)
             return RescheduleConversationResult(
                 "What phone number was used for the appointment?", state
             )
@@ -690,6 +706,9 @@ class RescheduleConversationService:
         if state.requested_date is None:
             if self._is_other_dates_request(user_message):
                 return self._display_next_available_dates(session, state)
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return RescheduleConversationResult(out_of_scope, state)
             return RescheduleConversationResult(
                 self._current_summary(state)
                 + "\nWhat new date would you prefer? You can say tomorrow, "
@@ -697,6 +716,9 @@ class RescheduleConversationService:
                 state,
             )
         if state.time_preference is None:
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return RescheduleConversationResult(out_of_scope, state)
             prefix = self._current_summary(state) + "\n" if just_verified else ""
             return RescheduleConversationResult(
                 prefix
@@ -728,6 +750,9 @@ class RescheduleConversationService:
             )
             if informational is not None:
                 return RescheduleConversationResult(informational, state)
+            out_of_scope = self._out_of_scope_interruption_response(user_message)
+            if out_of_scope is not None:
+                return RescheduleConversationResult(out_of_scope, state)
             try:
                 option = resolve_displayed_slot_option(
                     user_message.strip().rstrip(".!?"),

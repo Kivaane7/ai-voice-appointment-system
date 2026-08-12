@@ -34,6 +34,7 @@ from app.services.catalog import (
     CatalogService,
     ServiceNotFoundError,
 )
+from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.customer_identity import CustomerIdentityService
 from app.services.customer_input import (
     CustomerInputError,
@@ -228,6 +229,21 @@ class BookingConversationService:
     def _parse_date(self, message: str) -> date | None:
         today = self._now_factory().astimezone(self._timezone).date()
         return parse_natural_date(message, today=today)
+
+    @staticmethod
+    def _looks_like_date_attempt(message: str) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(
+                r"\b(today|tomorrow|tonight|next|this|monday|tuesday|wednesday|"
+                r"thursday|friday|saturday|sunday|jan(?:uary)?|feb(?:ruary)?|"
+                r"mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|"
+                r"sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+                normalized,
+            )
+            or re.search(r"\b\d{1,2}(?:st|nd|rd|th)?\b", normalized)
+            or re.search(r"\b\d{4}-\d{1,2}-\d{1,2}\b", normalized)
+        )
 
     @staticmethod
     def _parse_time_preference(message: str) -> TimePreference | None:
@@ -764,6 +780,21 @@ class BookingConversationService:
             return "The displayed appointment options are with: " + ", ".join(staff_names) + "."
         return None
 
+    @staticmethod
+    def _out_of_scope_interruption_response(
+        message: str,
+        state: BookingFlowState,
+    ) -> str | None:
+        if appointment_scope_boundary_response(message) is None:
+            return None
+        progress = "Your booking is still in progress"
+        if state.service_name:
+            progress = f"Your {state.service_name} booking is still in progress"
+        return (
+            "I'm focused on appointment-related help, so I can't help with that. "
+            f"{progress} whenever you're ready to continue."
+        )
+
     def _create_proposal(
         self,
         session: Session,
@@ -1143,6 +1174,9 @@ class BookingConversationService:
         if state.date_preference is None:
             if self._is_available_dates_request(user_message):
                 return self._display_available_dates(session, state)
+            out_of_scope = self._out_of_scope_interruption_response(user_message, state)
+            if out_of_scope is not None:
+                return BookingConversationResult(out_of_scope, state)
             if state.displayed_date_options:
                 try:
                     selected_date = resolve_displayed_date_option(
@@ -1165,6 +1199,12 @@ class BookingConversationService:
                     )
             requested_date = self._parse_date(user_message)
             if requested_date is None:
+                if self._looks_like_date_attempt(user_message):
+                    return self._clarification_response(
+                        "I couldn't understand that date. You can say tomorrow, next Monday, or 2026-08-12.",
+                        state,
+                        examples="tomorrow, next Monday, or 2026-08-12.",
+                    )
                 if state.service_name:
                     return self._clarification_response(
                         f"What date would you prefer for {state.service_name}?",
@@ -1216,6 +1256,12 @@ class BookingConversationService:
             if time_preference is None:
                 time_preference = self._parse_exact_time_preference(user_message)
             if time_preference is None:
+                out_of_scope = self._out_of_scope_interruption_response(
+                    user_message,
+                    state,
+                )
+                if out_of_scope is not None:
+                    return BookingConversationResult(out_of_scope, state)
                 return self._clarification_response(
                     "Do you prefer morning, afternoon, evening, or any available time?",
                     state,
@@ -1237,6 +1283,9 @@ class BookingConversationService:
             )
             if informational is not None:
                 return BookingConversationResult(informational, state)
+            out_of_scope = self._out_of_scope_interruption_response(user_message, state)
+            if out_of_scope is not None:
+                return BookingConversationResult(out_of_scope, state)
             try:
                 option = resolve_displayed_slot_option(
                     user_message.strip().rstrip(".!?"),
@@ -1284,6 +1333,12 @@ class BookingConversationService:
                 state,
             )
             if customer_name is None and customer_phone is None:
+                out_of_scope = self._out_of_scope_interruption_response(
+                    user_message,
+                    state,
+                )
+                if out_of_scope is not None:
+                    return BookingConversationResult(out_of_scope, state)
                 return BookingConversationResult(
                     "What name should I use for this appointment?",
                     state,
@@ -1321,6 +1376,12 @@ class BookingConversationService:
                     lambda raw: self._validate_and_normalize_phone(raw, state),
                 )
             except (CustomerInputError, ValueError):
+                out_of_scope = self._out_of_scope_interruption_response(
+                    user_message,
+                    state,
+                )
+                if out_of_scope is not None:
+                    return BookingConversationResult(out_of_scope, state)
                 # Friendly user-facing message without leaking internals.
                 settings = __import__("app.core.config", fromlist=["get_settings"]).get_settings()
                 if settings.demo_phone_region == "LK" and settings.demo_organisation_slug == self._organisation_slug:

@@ -444,6 +444,68 @@ def test_reschedule_informational_interruption_preserves_replacement_candidates(
     )
 
 
+def test_reschedule_unrelated_interruption_preserves_date_and_slot_stages(
+    reschedule_database,
+) -> None:
+    settings, _, factory = reschedule_database
+    graph, service = runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to reschedule my appointment.", session=session)
+        service.respond(
+            SOURCE_REFERENCE,
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        verified_turn = service.respond(
+            "+94 000-000-000",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        date_boundary = service.respond(
+            "who is vijay",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        date_turn = service.respond(
+            "tomorrow",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        slots = service.respond(
+            "morning",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        slot_boundary = service.respond(
+            "who is tamil nadu cm",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        selected = service.respond(
+            "first",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert "What new date" in verified_turn.response
+    assert "focused on appointment-related help" in date_boundary.response
+    assert "What new date" not in date_boundary.response
+    assert date_turn.response == (
+        "Do you prefer morning, afternoon, evening, or any available time?"
+    )
+    assert "available replacement times" in slots.response
+    assert "focused on appointment-related help" in slot_boundary.response
+    assert "displayed options" not in slot_boundary.response
+    assert "confirm this appointment reschedule" in selected.response
+
+    snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+    state = RescheduleFlowState.model_validate(snapshot.values["reschedule_flow"])
+    assert state.verified_appointment is not None
+    assert state.requested_date == date(2026, 8, 11)
+    assert state.time_preference == "morning"
+    assert state.selected_slot is not None
+
+
 def test_reschedule_other_dates_preserves_verified_source(
     reschedule_database,
 ) -> None:

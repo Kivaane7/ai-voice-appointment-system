@@ -201,6 +201,18 @@ def test_unrelated_question_gets_controlled_receptionist_boundary() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "message",
+    ["who is vijay", "who is tamil nadu cm", "what is the capital of france"],
+)
+def test_fresh_general_knowledge_questions_get_scope_boundary(message) -> None:
+    response = ConversationAgentService._out_of_scope_response(message)
+
+    assert response is not None
+    assert "appointments, services and availability" in response
+    assert "book, view, cancel or reschedule" in response
+
+
 def test_unsupported_business_question_does_not_invent_information() -> None:
     response = ConversationAgentService._out_of_scope_response(
         "What is your refund policy?"

@@ -24,6 +24,7 @@ from app.agent.rescheduling import RescheduleFlowState
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation_conversation import CancellationConversationService
+from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.display_formatting import friendly_date, friendly_time
 from app.services.rescheduling_conversation import RescheduleConversationService
 
@@ -203,16 +204,13 @@ class ConversationAgentService:
 
     @staticmethod
     def _out_of_scope_response(message: str) -> str | None:
-        normalized = " ".join(message.casefold().strip(" .!?").split())
-        if re.search(
-            r"\b(football|cricket|match|score|weather|news|president|movie|"
-            r"recipe|joke|capital of|stock|bitcoin)\b",
-            normalized,
-        ):
+        boundary = appointment_scope_boundary_response(message)
+        if boundary is not None:
             return (
                 "I'm here to help with appointments, services and availability. "
                 "I can help you book, view, cancel or reschedule an appointment."
             )
+        normalized = " ".join(message.casefold().strip(" .!?").split())
         if re.search(
             r"\b(policy|policies|preparation|prepare|bring|documents?|faq|"
             r"terms|refund|pricing|price)\b",
@@ -222,6 +220,42 @@ class ConversationAgentService:
                 "I don't have verified information for that yet. I can help with "
                 "services, availability, booking, viewing appointments, "
                 "cancellation, and rescheduling."
+            )
+        return None
+
+    @staticmethod
+    def _active_workflow_out_of_scope_response(
+        message: str,
+        snapshot_values: dict[str, object],
+    ) -> str | None:
+        if appointment_scope_boundary_response(message) is None:
+            return None
+        booking = BookingFlowState.model_validate(
+            snapshot_values.get("booking_flow") or {}
+        )
+        if booking.active:
+            progress = "Your booking is still in progress"
+            if booking.service_name:
+                progress = f"Your {booking.service_name} booking is still in progress"
+            return (
+                "I'm focused on appointment-related help, so I can't help with that. "
+                f"{progress} whenever you're ready to continue."
+            )
+        cancellation = CancellationFlowState.model_validate(
+            snapshot_values.get("cancellation_flow") or {}
+        )
+        if cancellation.active:
+            return (
+                "I'm focused on appointment-related help, so I can't help with that. "
+                "Your cancellation request is still in progress whenever you're ready to continue."
+            )
+        reschedule = RescheduleFlowState.model_validate(
+            snapshot_values.get("reschedule_flow") or {}
+        )
+        if reschedule.active:
+            return (
+                "I'm focused on appointment-related help, so I can't help with that. "
+                "Your reschedule request is still in progress whenever you're ready to continue."
             )
         return None
 
@@ -733,6 +767,10 @@ class ConversationAgentService:
                         else None
                     )
                     or self._neutral_acknowledgement_response(user_message)
+                    or self._active_workflow_out_of_scope_response(
+                        user_message,
+                        snapshot_values,
+                    )
                     or self._out_of_scope_response(user_message)
                 )
                 graph_input: dict[str, object] = {

@@ -34,6 +34,7 @@ from app.db.models.tenancy import Organisation
 from app.services.agent import ConversationAgentService
 from app.services.booking import BookingExecutionService
 from app.services.booking_conversation import BookingConversationService
+from app.services.cancellation_conversation import CancellationConversationService
 from scripts.seed_demo_appointment_data import seed_demo_data
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -177,6 +178,35 @@ def booking_runtime(settings: Settings, session_factory):
             business_timezone=settings.demo_business_timezone,
             result_limit=5,
             demo_phone_region=settings.demo_phone_region,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    return graph, service
+
+
+def booking_runtime_with_cancellation(settings: Settings, session_factory):
+    graph = build_conversation_graph(
+        FallbackModel(),
+        InMemorySaver(),
+        business_timezone=settings.demo_business_timezone,
+        booking_executor=BookingExecutionService(
+            session_factory,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    service = ConversationAgentService(
+        graph=graph,
+        provider="test",
+        model_name="deterministic",
+        booking_conversation=BookingConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            business_timezone=settings.demo_business_timezone,
+            result_limit=5,
+            demo_phone_region=settings.demo_phone_region,
+            now_factory=lambda: FIXED_NOW,
+        ),
+        cancellation_conversation=CancellationConversationService(
+            organisation_slug=settings.demo_organisation_slug,
             now_factory=lambda: FIXED_NOW,
         ),
     )
@@ -1821,6 +1851,192 @@ def test_never_mind_during_booking_clears_state_without_mutation() -> None:
         flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
         assert flow == BookingFlowState.new_conversation()
         assert snapshot.values.get("pending_booking_proposal") is None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_booking_waiting_for_date_preserves_flow_on_unrelated_questions() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service_turn = service.respond(
+                "Initial Consultation",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            unrelated = service.respond(
+                "who is vijay",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            repeated_unrelated = service.respond(
+                "who is tamil nadu cm",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            malformed_date = service.respond(
+                "32nd August",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            date_turn = service.respond(
+                "tomorrow",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+
+        assert service_turn.response == "What date would you prefer for Initial Consultation?"
+        assert "focused on appointment-related help" in unrelated.response
+        assert "Initial Consultation booking is still in progress" in unrelated.response
+        assert "What date would you prefer" not in unrelated.response
+        assert "focused on appointment-related help" in repeated_unrelated.response
+        assert "What date would you prefer" not in repeated_unrelated.response
+        assert "I couldn't understand that date" in malformed_date.response
+        assert date_turn.response == (
+            "Do you prefer morning, afternoon, evening, or any available time?"
+        )
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.active is True
+        assert flow.service_name == "Initial Consultation"
+        assert flow.date_preference == date(2026, 8, 11)
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_booking_active_field_boundaries_and_switches_remain_safe() -> None:
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime_with_cancellation(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            slots = service.respond("Morning", session=session, thread_id=intent.thread_id)
+            duration = service.respond(
+                "How long is this service?",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            selected = service.respond("First", session=session, thread_id=intent.thread_id)
+            name_boundary = service.respond(
+                "what is the capital of france",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            name_turn = service.respond(
+                "Demo Customer",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            phone_boundary = service.respond(
+                "who is vijay",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            proposal = service.respond(
+                "0771234567",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            hitl_unrelated = service.respond(
+                "who is vijay",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+
+            switch_intent = service.respond(
+                "I want to book an appointment.",
+                session=session,
+            )
+            service.respond(
+                "Initial Consultation",
+                session=session,
+                thread_id=switch_intent.thread_id,
+            )
+            switched = service.respond(
+                "Actually I want to cancel my appointment",
+                session=session,
+                thread_id=switch_intent.thread_id,
+            )
+
+        assert "available appointment times" in slots.response
+        assert duration.response == "Initial Consultation is 60 minutes."
+        assert selected.response == "What name should I use for this appointment?"
+        assert "focused on appointment-related help" in name_boundary.response
+        assert "What name should I use" not in name_boundary.response
+        assert name_turn.response == "What phone number should I use for the booking?"
+        assert "focused on appointment-related help" in phone_boundary.response
+        assert "phone number" not in phone_boundary.response.casefold()
+        assert "Please confirm these booking details" in proposal.response
+        assert "Please say 'confirm booking'" in hitl_unrelated.response
+        assert switched.response == (
+            "Please provide your appointment reference or the phone number used for the booking."
+        )
+
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_name == "Demo Customer"
+        assert flow.customer_phone == "+94771234567"
+        assert flow.confirmation_state == "pending_confirmation"
+
+        switched_snapshot = graph.get_state(
+            {"configurable": {"thread_id": switch_intent.thread_id}}
+        )
+        switched_booking = BookingFlowState.model_validate(
+            switched_snapshot.values["booking_flow"]
+        )
+        assert switched_booking == BookingFlowState.new_conversation()
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(
