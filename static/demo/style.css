@@ -1,54 +1,55 @@
 /* ============================================================
    Techorin AI Appointment Assistant — Client Stylesheet
-   Design: Clean · Pastel Purple/Lavender · Modern · Centered
+   Design: Clean · Pastel Purple/Lavender · Centered Desktop Composition
+   Target: Exact match for Reference Chat & Voice Screenshots
    ============================================================ */
 
 :root {
   /* Colors */
-  --bg-color: #ECE7F8;
-  --bg-gradient: linear-gradient(180deg, #EFEBF9 0%, #E6DFFAF0 100%);
+  --bg-color: #F3EFFB;
   --bg-card: #FFFFFF;
-  --bg-card-subtle: #FAFAFD;
+  --bg-card-subtle: #FAF8FE;
   --bg-input: #F6F4FC;
-  --bg-bubble-assistant: #F3EFFF;
-  --bg-bubble-user: #6C47FF;
+  --bg-bubble-assistant: #F2EEFA;
+  --bg-bubble-user: #7140E8;
   --bg-chip: #F1EDFC;
   --bg-chip-hover: #E4DCFA;
 
   /* Brand Accents */
-  --accent: #6C47FF;
-  --accent-hover: #5A35EB;
-  --accent-light: #EFEAFF;
-  --accent-ring: rgba(108, 71, 255, 0.2);
+  --accent: #7140E8;
+  --accent-hover: #5D2BD1;
+  --accent-dark: #31157C;
+  --accent-light: #EAE3FC;
+  --accent-ring: rgba(113, 64, 232, 0.2);
 
   /* Typography */
-  --text-title: #2A1B54;
+  --text-title: #2C176A;
   --text-primary: #33245B;
-  --text-secondary: #6B6880;
-  --text-muted: #8C88A0;
+  --text-secondary: #756C91;
+  --text-muted: #8C84A6;
   --text-on-accent: #FFFFFF;
 
   /* Status */
-  --color-success: #16A34A;
+  --color-success: #50B87B;
   --color-warning: #D97706;
   --color-error: #DC2626;
 
   /* Borders & Shadows */
-  --border-card: rgba(108, 71, 255, 0.08);
+  --border-card: rgba(113, 64, 232, 0.08);
   --border-input: #E4DFF2;
   --border-pill: #E2DAF8;
-  --shadow-card: 0 12px 36px rgba(42, 27, 84, 0.06), 0 2px 8px rgba(42, 27, 84, 0.03);
-  --shadow-tab: 0 2px 8px rgba(108, 71, 255, 0.12);
+  --shadow-card: 0 16px 40px rgba(44, 23, 106, 0.05), 0 2px 8px rgba(44, 23, 106, 0.02);
+  --shadow-tab: 0 2px 8px rgba(113, 64, 232, 0.12);
 
   /* Dimensions */
-  --card-max-width: 680px;
-  --orb-size: 210px;
+  --card-max-width: 880px;
+  --orb-size: 220px;
 
   /* Radii */
-  --radius-card: 28px;
-  --radius-bubble: 20px;
-  --radius-input: 24px;
-  --radius-btn: 20px;
+  --radius-card: 36px;
+  --radius-bubble: 22px;
+  --radius-input: 30px;
+  --radius-btn: 30px;
 
   /* Fonts */
   --font-heading: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -68,9 +69,7 @@
 html, body {
   height: 100%;
   font-family: var(--font-body);
-  background: var(--bg-color);
-  background-image: var(--bg-gradient);
-  background-attachment: fixed;
+  background-color: var(--bg-color);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
@@ -94,62 +93,60 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   APP SHELL
+   CENTERED APP SHELL
 ──────────────────────────────────────── */
 .app-shell {
   display: flex;
   flex-direction: column;
   align-items: center;
+  width: 100%;
   min-height: 100vh;
-  padding: 24px 20px 32px;
+  padding: 24px 20px 36px;
 }
 
 /* ────────────────────────────────────────
-   TOP HEADER
+   CENTERED TOP HEADER & MODE SWITCHER
 ──────────────────────────────────────── */
 .app-header {
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  margin-bottom: 16px;
+  margin-bottom: 20px;
   flex-shrink: 0;
 }
 
 .brand-title {
   font-family: var(--font-heading);
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 800;
   color: var(--text-title);
   letter-spacing: -0.4px;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .brand-subtitle {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
-  margin-bottom: 16px;
+  margin-bottom: 18px;
 }
 
-/* ────────────────────────────────────────
-   MODE TABS (CHAT / VOICE SWITCHER)
-──────────────────────────────────────── */
 .mode-tabs {
   display: flex;
   align-items: center;
-  background: rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.9);
   padding: 4px;
   border-radius: 30px;
-  box-shadow: 0 4px 16px rgba(42, 27, 84, 0.04);
+  box-shadow: 0 4px 16px rgba(44, 23, 106, 0.04);
 }
 
 .mode-tab {
-  padding: 8px 24px;
+  padding: 9px 28px;
   border-radius: 24px;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-secondary);
   background: transparent;
@@ -167,7 +164,7 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   MAIN CONTAINER & CARD
+   MAIN CONTAINER
 ──────────────────────────────────────── */
 .app-main {
   width: 100%;
@@ -190,7 +187,7 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   CHAT ASSISTANT CARD (IMAGE 1)
+   CHAT ASSISTANT CARD (TARGET 1)
 ──────────────────────────────────────── */
 .assistant-card {
   width: 100%;
@@ -201,8 +198,8 @@ input:focus {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  min-height: 520px;
-  max-height: calc(100vh - 150px);
+  min-height: 540px;
+  max-height: calc(100vh - 160px);
 }
 
 /* CARD HEADER */
@@ -210,22 +207,22 @@ input:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 24px 12px;
+  padding: 20px 28px 14px;
   flex-shrink: 0;
 }
 
 .header-brand-info {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
 }
 
 .avatar-orb {
-  width: 36px;
-  height: 36px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #B69DFF 0%, #6C47FF 60%, #4622C9 100%);
-  box-shadow: 0 3px 10px rgba(108, 71, 255, 0.3);
+  background: radial-gradient(circle at 35% 30%, #D8CCFF 0%, #9A78F5 40%, #7140E8 70%, #4D21BD 100%);
+  box-shadow: 0 4px 14px rgba(113, 64, 232, 0.3);
   flex-shrink: 0;
 }
 
@@ -237,7 +234,7 @@ input:focus {
 
 .card-title {
   font-family: var(--font-heading);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   color: var(--text-title);
 }
@@ -261,16 +258,16 @@ input:focus {
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .header-btn {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-title);
   background: #FFFFFF;
   border: 1px solid var(--border-pill);
-  padding: 6px 14px;
+  padding: 8px 18px;
   border-radius: 20px;
   transition: all 0.15s ease;
 }
@@ -281,13 +278,13 @@ input:focus {
   color: var(--accent);
 }
 
-/* DEMO DISCLAIMER BANNER */
+/* DISCLAIMER BAR */
 .demo-disclaimer {
   font-size: 11.5px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--text-secondary);
   background: var(--bg-card-subtle);
-  padding: 10px 24px;
+  padding: 12px 28px;
   border-top: 1px solid #F1EEF8;
   border-bottom: 1px solid #F1EEF8;
   flex-shrink: 0;
@@ -322,14 +319,14 @@ input:focus {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 24px 28px;
   scroll-behavior: smooth;
 }
 
 .chat-transcript {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
   min-height: 0;
 }
 
@@ -360,9 +357,9 @@ input:focus {
 }
 
 .message-text {
-  padding: 14px 18px;
+  padding: 16px 20px;
   border-radius: var(--radius-bubble);
-  font-size: 14px;
+  font-size: 14.5px;
   line-height: 1.6;
   word-break: break-word;
   white-space: pre-wrap;
@@ -379,7 +376,7 @@ input:focus {
   color: var(--text-on-accent);
   border-top-right-radius: 6px;
   font-weight: 500;
-  box-shadow: 0 4px 14px rgba(108, 71, 255, 0.25);
+  box-shadow: 0 4px 16px rgba(113, 64, 232, 0.25);
 }
 
 /* CHIPS */
@@ -387,7 +384,7 @@ input:focus {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 24px 12px;
+  padding: 8px 28px 12px;
   flex-shrink: 0;
 }
 
@@ -443,7 +440,7 @@ input:focus {
 
 /* ANCHORED CHAT INPUT BAR */
 .chat-input-wrap {
-  padding: 16px 20px 20px;
+  padding: 20px 24px 24px;
   border-top: 1px solid #F1EEF8;
   background: var(--bg-card);
   flex-shrink: 0;
@@ -452,7 +449,7 @@ input:focus {
 .chat-form {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .message-input {
@@ -460,10 +457,11 @@ input:focus {
   background: var(--bg-input);
   border: 1px solid var(--border-input);
   border-radius: var(--radius-input);
-  padding: 12px 20px;
+  padding: 14px 24px;
   font-family: inherit;
   font-size: 14px;
   color: var(--text-title);
+  min-height: 56px;
   transition: all 0.15s ease;
 }
 
@@ -486,12 +484,13 @@ input:focus {
 .btn-start-speaking {
   background: var(--accent-light);
   color: var(--accent);
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 700;
-  padding: 12px 20px;
-  border-radius: 24px;
-  transition: all 0.15s ease;
+  padding: 14px 24px;
+  border-radius: var(--radius-btn);
   white-space: nowrap;
+  min-height: 56px;
+  transition: all 0.15s ease;
 }
 
 .btn-start-speaking:hover {
@@ -501,18 +500,19 @@ input:focus {
 .btn-send {
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  padding: 12px 24px;
-  border-radius: 24px;
-  box-shadow: 0 4px 14px rgba(108, 71, 255, 0.3);
-  transition: all 0.15s ease;
+  padding: 14px 30px;
+  border-radius: var(--radius-btn);
+  box-shadow: 0 4px 14px rgba(113, 64, 232, 0.3);
   white-space: nowrap;
+  min-height: 56px;
+  transition: all 0.15s ease;
 }
 
 .btn-send:hover {
   background: var(--accent-hover);
-  box-shadow: 0 6px 18px rgba(108, 71, 255, 0.4);
+  box-shadow: 0 6px 18px rgba(113, 64, 232, 0.4);
 }
 
 .btn-send:disabled {
@@ -531,41 +531,41 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   VOICE VIEW (IMAGE 2)
+   VOICE VIEW (TARGET 2)
 ──────────────────────────────────────── */
 .voice-container {
   width: 100%;
-  max-width: 580px;
+  max-width: 660px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 20px;
-  padding-top: 10px;
+  gap: 24px;
+  margin-top: 10px;
 }
 
-/* GREETING SPEECH BUBBLE */
+/* FLOATING SPEECH BUBBLE GREETING */
 .voice-greeting-bubble {
   position: relative;
   background: #FFFFFF;
   color: var(--text-title);
-  font-size: 13.5px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.6;
   font-weight: 500;
   text-align: center;
-  padding: 16px 24px;
-  border-radius: 20px;
-  box-shadow: 0 8px 24px rgba(42, 27, 84, 0.05);
-  border: 1px solid var(--border-card);
-  max-width: 520px;
+  padding: 20px 28px;
+  border-radius: 32px;
+  box-shadow: 0 10px 30px rgba(44, 23, 106, 0.05);
+  border: 1px solid rgba(113, 64, 232, 0.08);
+  max-width: 620px;
 }
 
 .voice-greeting-bubble::after {
   content: '';
   position: absolute;
-  bottom: -9px;
+  bottom: -10px;
   left: 50%;
   transform: translateX(-50%);
-  border-width: 9px 9px 0;
+  border-width: 10px 10px 0;
   border-style: solid;
   border-color: #FFFFFF transparent;
   display: block;
@@ -580,7 +580,7 @@ input:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 10px 0 4px;
+  margin: 6px 0;
 }
 
 .voice-orb {
@@ -596,18 +596,9 @@ input:focus {
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #D4C4FF 0%, #906BFF 40%, #6C47FF 70%, #4823CB 100%);
-  box-shadow: inset -10px -10px 25px rgba(35, 12, 115, 0.5), inset 8px 8px 20px rgba(255, 255, 255, 0.6), 0 16px 40px rgba(108, 71, 255, 0.35);
+  background: radial-gradient(circle at 35% 28%, #D8CCFF 0%, #9A78F5 35%, #7543DD 68%, #6434C8 100%);
+  box-shadow: inset -12px -12px 30px rgba(35, 12, 115, 0.4), inset 10px 10px 24px rgba(255, 255, 255, 0.6), 0 20px 50px rgba(113, 64, 232, 0.35);
   transition: all 0.3s ease;
-}
-
-.orb-shadow {
-  position: absolute;
-  bottom: -20px;
-  width: 140px;
-  height: 20px;
-  border-radius: 50%;
-  background: radial-gradient(ellipse at center, rgba(108, 71, 255, 0.25) 0%, rgba(108, 71, 255, 0) 75%);
 }
 
 .state-idle .orb-core {
@@ -616,7 +607,7 @@ input:focus {
 
 .state-listening .orb-core {
   animation: orb-pulse 0.8s ease-in-out infinite alternate;
-  box-shadow: inset -10px -10px 25px rgba(35, 12, 115, 0.5), inset 8px 8px 20px rgba(255, 255, 255, 0.6), 0 20px 50px rgba(108, 71, 255, 0.5);
+  box-shadow: inset -12px -12px 30px rgba(35, 12, 115, 0.4), inset 10px 10px 24px rgba(255, 255, 255, 0.6), 0 24px 60px rgba(113, 64, 232, 0.5);
 }
 
 @keyframes orb-float {
@@ -636,11 +627,12 @@ input:focus {
 
 .voice-state-title {
   font-family: var(--font-heading);
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 800;
   color: var(--accent);
   letter-spacing: 0.08em;
   text-transform: uppercase;
+  text-align: center;
 }
 
 .voice-state-sub {
@@ -649,25 +641,26 @@ input:focus {
   margin-top: 2px;
 }
 
-/* CIRCLE CHANNEL BUTTONS */
+/* CIRCULAR CHANNEL BUTTONS */
 .voice-channels {
   display: flex;
   align-items: flex-start;
-  gap: 28px;
-  margin: 4px 0 10px;
+  justify-content: center;
+  gap: 36px;
+  margin: 4px 0 12px;
 }
 
 .voice-circle-btn {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   transition: all 0.2s ease;
 }
 
 .circle-icon {
-  width: 64px;
-  height: 64px;
+  width: 80px;
+  height: 80px;
   border-radius: 50%;
   display: flex;
   align-items: center;
@@ -675,40 +668,41 @@ input:focus {
   background: #FFFFFF;
   border: 1px solid var(--border-pill);
   color: var(--accent);
-  box-shadow: 0 4px 12px rgba(42, 27, 84, 0.04);
+  box-shadow: 0 6px 16px rgba(44, 23, 106, 0.04);
   transition: all 0.2s ease;
 }
 
 .voice-circle-btn.active .circle-icon {
-  background: var(--accent);
+  background: var(--accent-dark);
   color: #FFFFFF;
-  border-color: var(--accent);
-  box-shadow: 0 6px 18px rgba(108, 71, 255, 0.35);
+  border-color: var(--accent-dark);
+  box-shadow: 0 8px 24px rgba(49, 21, 124, 0.35);
 }
 
 .circle-label {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text-title);
 }
 
 .circle-sub {
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--text-muted);
 }
 
-/* VOICE TRANSCRIPT BAR (ANCHORED BOTTOM) */
+/* VOICE TRANSCRIPT BAR */
 .voice-transcript-bar {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   background: #FFFFFF;
-  border-radius: 30px;
-  padding: 6px 6px 6px 20px;
-  box-shadow: 0 8px 24px rgba(42, 27, 84, 0.06);
-  border: 1px solid var(--border-card);
+  border-radius: 36px;
+  padding: 8px 8px 8px 24px;
+  box-shadow: 0 10px 30px rgba(44, 23, 106, 0.06);
+  border: 1px solid rgba(113, 64, 232, 0.08);
+  min-height: 64px;
 }
 
 .voice-transcript-input {
@@ -716,7 +710,7 @@ input:focus {
   background: transparent;
   border: none;
   font-family: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
   color: var(--text-title);
 }
 
@@ -727,11 +721,11 @@ input:focus {
 .btn-send-voice {
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
-  padding: 10px 24px;
-  border-radius: 24px;
-  box-shadow: 0 4px 14px rgba(108, 71, 255, 0.3);
+  padding: 12px 28px;
+  border-radius: 30px;
+  box-shadow: 0 4px 14px rgba(113, 64, 232, 0.3);
   transition: all 0.15s ease;
 }
 
@@ -759,7 +753,7 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   RESPONSIVE DESIGN (DESKTOP / LAPTOP)
+   RESPONSIVE DESIGN (DESKTOP & LAPTOP)
 ──────────────────────────────────────── */
 @media (max-height: 820px) {
   .app-shell {
@@ -767,7 +761,7 @@ input:focus {
   }
 
   .assistant-card {
-    max-height: calc(100vh - 120px);
+    max-height: calc(100vh - 150px);
   }
 
   .chat-section {
@@ -776,6 +770,6 @@ input:focus {
   }
 
   .orb-wrap {
-    --orb-size: 170px;
+    --orb-size: 180px;
   }
 }

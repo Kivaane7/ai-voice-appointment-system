@@ -14,12 +14,12 @@
 
   <div class="app-shell">
 
-    <!-- TOP HEADER -->
+    <!-- CENTERED TOP HEADER -->
     <header class="app-header" role="banner">
       <h1 class="brand-title">Techorin AI</h1>
       <p class="brand-subtitle">AI Appointment Receptionist</p>
 
-      <!-- MODE SELECTOR (CHAT / VOICE) -->
+      <!-- CENTERED CHAT / VOICE MODE SELECTOR -->
       <div class="mode-tabs" role="tablist" aria-label="Interaction Mode">
         <button
           id="tab-chat"
@@ -40,16 +40,16 @@
       </div>
     </header>
 
-    <!-- MAIN ASSISTANT CONTAINER -->
+    <!-- CENTERED MAIN APPLICATION SURFACE -->
     <main class="app-main" role="main">
 
       <!-- ============================================================
-           CHAT VIEW
+           CHAT VIEW (TARGET SCREENSHOT 1)
       ============================================================ -->
       <div id="view-chat" class="mode-view active-view" role="tabpanel" aria-labelledby="tab-chat">
         <div class="assistant-card">
 
-          <!-- CARD HEADER -->
+          <!-- CARD TOP HEADER -->
           <div class="card-header">
             <div class="header-brand-info">
               <div class="avatar-orb" aria-hidden="true"></div>
@@ -72,12 +72,12 @@
             </div>
           </div>
 
-          <!-- DEMO DISCLAIMER BANNER -->
+          <!-- FULL-WIDTH DISCLAIMER BANNER -->
           <div class="demo-disclaimer">
             Browser Voice Demo: microphone starts only after you select Start Speaking. Browser support varies, and speech may be processed by your browser or its speech provider. Text chat always remains available; this is not a telephone call.
           </div>
 
-          <!-- ALERT BANNERS -->
+          <!-- ALERT BANNERS (MUTUALLY EXCLUSIVE) -->
           <div id="banner-unsupported" class="alert-banner alert-warning" role="alert" aria-live="assertive" hidden>
             <span class="alert-icon" aria-hidden="true">⚠️</span>
             Browser voice isn't supported here. You can continue with Chat.
@@ -87,7 +87,7 @@
             Microphone access is blocked. Allow microphone permission to use Web Voice, or continue with Chat.
           </div>
 
-          <!-- TRANSCRIPT AREA -->
+          <!-- TRANSCRIPT INTERIOR AREA -->
           <div class="chat-section">
             <div
               id="chat-transcript"
@@ -99,7 +99,7 @@
             ></div>
           </div>
 
-          <!-- QUICK ACTION CHIPS -->
+          <!-- QUICK ACTIONS -->
           <div id="quick-start-chips" class="chips-row" role="group" aria-label="Quick Start Suggestions">
             <button type="button" class="chip-btn" data-message="What services do you offer?">Discover Services</button>
             <button type="button" class="chip-btn" data-message="I'd like to check availability.">Check Availability</button>
@@ -116,7 +116,7 @@
             <span class="loading-sr" aria-live="polite">Receptionist is thinking…</span>
           </div>
 
-          <!-- INPUT FORM -->
+          <!-- ANCHORED CHAT INPUT BAR -->
           <div class="chat-input-wrap">
             <form id="chat-form" class="chat-form" action="#" onsubmit="return false;">
               <input
@@ -151,17 +151,17 @@
       </div>
 
       <!-- ============================================================
-           VOICE VIEW
+           VOICE VIEW (TARGET SCREENSHOT 2)
       ============================================================ -->
       <div id="view-voice" class="mode-view" role="tabpanel" aria-labelledby="tab-voice" hidden>
         <div class="voice-container">
 
-          <!-- SPEECH BUBBLE GREETING -->
+          <!-- FLOATING SPEECH BUBBLE GREETING -->
           <div class="voice-greeting-bubble">
             Hello! I'm your AI Appointment Receptionist. I can help you book, reschedule or cancel appointments, check services and availability, or view your appointments. How can I help you today?
           </div>
 
-          <!-- LARGE 3D ORB -->
+          <!-- CENTERED 3D PURPLE ORB -->
           <div class="orb-wrap" aria-hidden="true">
             <div id="voice-orb" class="voice-orb state-idle">
               <div class="orb-core"></div>
@@ -169,13 +169,13 @@
             </div>
           </div>
 
-          <!-- VOICE STATUS LABEL -->
+          <!-- UPPERCASE STATUS LABEL -->
           <div class="voice-state-display">
             <p id="voice-state-title" class="voice-state-title">READY</p>
             <p id="voice-state-sub" class="voice-state-sub" hidden>Click Start Speaking to talk with the receptionist.</p>
           </div>
 
-          <!-- VOICE SUBCHANNEL CIRCLE BUTTONS -->
+          <!-- CIRCULAR VOICE CHANNEL BUTTONS -->
           <div class="voice-channels" role="group" aria-label="Voice Channel Selection">
             <button
               id="btn-voice-channel-web"
@@ -211,7 +211,7 @@
             </button>
           </div>
 
-          <!-- HIDDEN WORKHORSE PANELS FOR STATE/TEST COMPLIANCE -->
+          <!-- COMPLIANCE / STATE WORKHORSE PANELS -->
           <div id="panel-web-voice" class="voice-panel">
             <div id="voice-controls-idle" class="voice-ctrl-group ctrl-idle" hidden>
               <button type="button" id="btn-voice-toggle" class="btn" aria-label="Start Web Voice session">
