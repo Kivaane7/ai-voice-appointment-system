@@ -679,7 +679,7 @@
     showVoiceControls("idle");
 
     appendMessage("Receptionist",
-      "Hello! Welcome to Techorin's appointment assistant. How can I help? I can help you discover our services, check availability, book, cancel, or reschedule an appointment."
+      "Hello! I'm your AI Appointment Receptionist. I can help you book, reschedule or cancel appointments, check services and availability, or view your appointments. How can I help you today?"
     );
   }
 
@@ -709,6 +709,12 @@
 
   recognition = initSpeechRecognition();
   showVoiceChannel("web");
+
+  if (chatTranscript && chatTranscript.children.length === 0) {
+    appendMessage("Receptionist",
+      "Hello! I'm your AI Appointment Receptionist. I can help you book, reschedule or cancel appointments, check services and availability, or view your appointments. How can I help you today?"
+    );
+  }
 
   /* ─────────────────────────────────────────────────────────
      EVENT LISTENERS — Mode Tabs
