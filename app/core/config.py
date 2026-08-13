@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.agent.model_registry import DEFAULT_MODEL_PROFILE, resolve_model_profile
+
 
 class Settings(BaseSettings):
     """Validated settings loaded from environment variables or `.env`."""
@@ -34,6 +36,7 @@ class Settings(BaseSettings):
     checkpoint_setup_on_startup: bool = False
     langgraph_strict_msgpack: bool = True
     ai_provider: Literal["gemini"] = "gemini"
+    ai_model_profile: str = DEFAULT_MODEL_PROFILE
     google_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
 
@@ -59,6 +62,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "DEMO_BUSINESS_TIMEZONE must be a valid IANA timezone."
             ) from exc
+        profile = resolve_model_profile(self.ai_model_profile)
+        if profile.provider != self.ai_provider:
+            raise ValueError(
+                "AI_MODEL_PROFILE provider must match AI_PROVIDER. "
+                f"Profile '{profile.key}' uses provider '{profile.provider}'."
+            )
         return self
 
 

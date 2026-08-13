@@ -8,7 +8,7 @@ from app.agent.checkpoint import (
     create_checkpoint_resource,
 )
 from app.agent.graph import ChatModel, build_conversation_graph
-from app.agent.model import create_chat_model
+from app.agent.model import create_chat_model, get_active_model_profile
 from app.agent.tools import create_readonly_receptionist_tools
 from app.core.config import Settings
 from app.db.session import get_session_factory
@@ -47,6 +47,7 @@ def create_agent_runtime(
 
     checkpoint_resource = checkpoint_factory(settings)
     try:
+        model_profile = get_active_model_profile(settings)
         model = model_factory(settings)
         tools = (
             create_readonly_receptionist_tools(
@@ -74,7 +75,7 @@ def create_agent_runtime(
         service = ConversationAgentService(
             graph=graph,
             provider=settings.ai_provider,
-            model_name=settings.gemini_model,
+            model_name=model_profile.model_id,
             booking_conversation=BookingConversationService(
                 organisation_slug=settings.demo_organisation_slug,
                 business_timezone=settings.demo_business_timezone,
