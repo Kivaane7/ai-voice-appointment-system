@@ -487,6 +487,62 @@ class BookingConversationService:
             normalize_customer_name,
         )
 
+    @staticmethod
+    def _confirmed_customer_name(message: str) -> str:
+        """Extract an explicitly supplied name during identity-conflict confirmation.
+
+        This parser is intentionally narrower than the general customer-name parser.
+        It only runs after the workflow has already asked the customer to confirm
+        which name to use for an appointment tied to an existing phone record.
+        """
+
+        normalized = " ".join(message.strip(" \t\r\n.,!?").split())
+        normalized_casefold = normalized.casefold().replace("’", "'")
+        if normalized_casefold in {
+            "yes",
+            "yeah",
+            "yep",
+            "correct",
+            "sure",
+            "that's right",
+            "thats right",
+            "yes that's right",
+            "yes thats right",
+            "yes correct",
+            "yes sure",
+        }:
+            raise CustomerInputError("Confirmed customer name is required.")
+
+        name_text = re.sub(
+            r"^\s*(?:yes\s*,?\s*)?(?:my\s+name\s+is|the\s+name\s+is|"
+            r"it\s+is|it's|its|use)\s+",
+            "",
+            normalized,
+            flags=re.IGNORECASE,
+        )
+        name_text = re.sub(
+            r"^\s*yes\s+",
+            "",
+            name_text,
+            flags=re.IGNORECASE,
+        )
+        name_text = re.sub(
+            r"\s+please\s*$",
+            "",
+            name_text,
+            flags=re.IGNORECASE,
+        )
+        if name_text.casefold().replace("’", "'") in {
+            "",
+            "right",
+            "that's right",
+            "thats right",
+            "correct",
+            "sure",
+        }:
+            raise CustomerInputError("Confirmed customer name is required.")
+        return BookingConversationService._customer_name(name_text)
+
     def _extract_customer_name_and_phone(
         self,
         message: str,
@@ -1320,7 +1376,7 @@ class BookingConversationService:
 
         if state.identity_name_conflict:
             try:
-                customer_name = self._customer_name(user_message)
+                customer_name = self._confirmed_customer_name(user_message)
             except ValueError:
                 return BookingConversationResult(
                     "Please confirm the customer name for this appointment.",

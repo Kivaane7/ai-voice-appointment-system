@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app.agent import checkpoint
-from app.agent.booking import BookingFlowState
+from app.agent.booking import BookingFlowState, DisplayedSlotOption, SelectedSlot
 from app.agent.graph import build_conversation_graph
 from app.agent.tools import create_readonly_receptionist_tools
 from app.core.config import Settings
@@ -33,8 +33,12 @@ from app.db.models.appointment import (
 from app.db.models.tenancy import Organisation
 from app.services.agent import ConversationAgentService
 from app.services.booking import BookingExecutionService
-from app.services.booking_conversation import BookingConversationService
+from app.services.booking_conversation import (
+    BookingConversationResult,
+    BookingConversationService,
+)
 from app.services.cancellation_conversation import CancellationConversationService
+from app.services.customer_input import CustomerInputError
 from scripts.seed_demo_appointment_data import seed_demo_data
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +137,178 @@ class DiscoveryBookingModel:
 )
 def test_booking_time_preference_accepts_natural_anytime_aliases(message) -> None:
     assert BookingConversationService._parse_time_preference(message) == "any"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Kivaane", "Kivaane"),
+        ("yes its kivaane", "kivaane"),
+        ("yes, it's Kivaane", "Kivaane"),
+        ("yes Kivaane", "Kivaane"),
+        ("it's Kivaane", "Kivaane"),
+        ("use Kivaane", "Kivaane"),
+        ("Kivaane please", "Kivaane"),
+        ("my name is Kivaane", "Kivaane"),
+        ("The name is Kivaane", "Kivaane"),
+    ],
+)
+def test_identity_conflict_confirmation_extracts_explicit_name(
+    message: str,
+    expected: str,
+) -> None:
+    assert BookingConversationService._confirmed_customer_name(message) == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "yes",
+        "yeah",
+        "correct",
+        "that's right",
+        "sure",
+        "yes that's right",
+    ],
+)
+def test_identity_conflict_confirmation_rejects_bare_affirmation(
+    message: str,
+) -> None:
+    with pytest.raises(CustomerInputError):
+        BookingConversationService._confirmed_customer_name(message)
+
+
+def test_identity_conflict_confirmation_does_not_change_general_name_parser() -> None:
+    assert BookingConversationService._customer_name("yes its kivaane") == (
+        "yes its kivaane"
+    )
+
+
+def _identity_conflict_state() -> BookingFlowState:
+    slot_start = datetime(2026, 8, 11, 9, 0, tzinfo=timezone.utc)
+    displayed_slot = DisplayedSlotOption(
+        ordinal=1,
+        organisation_id=1,
+        service_id=10,
+        service_name="Initial Consultation",
+        staff_id=20,
+        staff_name="Asha Perera",
+        location_id=30,
+        location_name="Main Office",
+        start_time=slot_start,
+        end_time=slot_start.replace(hour=10),
+        duration_minutes=60,
+        generated_at=FIXED_NOW,
+    )
+    return BookingFlowState(
+        active=True,
+        organisation_id=1,
+        service_id=10,
+        service_name="Initial Consultation",
+        date_preference=date(2026, 8, 11),
+        time_preference="morning",
+        displayed_options=[displayed_slot],
+        selected_slot=SelectedSlot(
+            organisation_id=1,
+            service_id=10,
+            service_name="Initial Consultation",
+            staff_id=20,
+            staff_name="Asha Perera",
+            location_id=30,
+            location_name="Main Office",
+            start_time=slot_start,
+            end_time=slot_start.replace(hour=10),
+            duration_minutes=60,
+            displayed_option_fingerprint=displayed_slot.fingerprint or "",
+        ),
+        customer_name="Different Demo Name",
+        customer_phone="+94774588691",
+        identity_name_conflict=True,
+    )
+
+
+def test_identity_conflict_confirmation_advances_when_name_is_explicit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = BookingConversationService(
+        organisation_slug="booking-conversation-test",
+        business_timezone="Asia/Colombo",
+    )
+    state = _identity_conflict_state()
+    captured: dict[str, BookingFlowState] = {}
+
+    monkeypatch.setattr(
+        service,
+        "_extract_turn_facts",
+        lambda message, catalog: BookingConversationService.BookingTurnFacts(
+            service_name=None,
+            service_id=None,
+            organisation_id=None,
+            date=None,
+            time_preference=None,
+            exact_time_minutes=None,
+            staff_text=None,
+            ordinal_text=None,
+        ),
+    )
+
+    def fake_create_proposal(
+        session,
+        thread_id: str,
+        updated: BookingFlowState,
+    ) -> object:
+        del session, thread_id
+        captured["state"] = updated
+        return BookingConversationResult("proposal-ready", updated)
+
+    monkeypatch.setattr(service, "_create_proposal", fake_create_proposal)
+
+    result = service.process(
+        session=object(),
+        thread_id="thread-1",
+        user_message="yes its kivaane",
+        current_state=state,
+    )
+
+    assert result is not None
+    assert result.response == "proposal-ready"
+    assert captured["state"].customer_name == "kivaane"
+    assert captured["state"].identity_name_conflict is False
+
+
+def test_identity_conflict_confirmation_repeats_prompt_for_bare_yes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = BookingConversationService(
+        organisation_slug="booking-conversation-test",
+        business_timezone="Asia/Colombo",
+    )
+    state = _identity_conflict_state()
+    monkeypatch.setattr(
+        service,
+        "_extract_turn_facts",
+        lambda message, catalog: BookingConversationService.BookingTurnFacts(
+            service_name=None,
+            service_id=None,
+            organisation_id=None,
+            date=None,
+            time_preference=None,
+            exact_time_minutes=None,
+            staff_text=None,
+            ordinal_text=None,
+        ),
+    )
+
+    result = service.process(
+        session=object(),
+        thread_id="thread-1",
+        user_message="yes",
+        current_state=state,
+    )
+
+    assert result is not None
+    assert result.response == "Please confirm the customer name for this appointment."
+    assert result.booking_flow.identity_name_conflict is True
 
 
 def require_booking_test_settings() -> tuple[Settings, str]:
