@@ -1,6 +1,7 @@
 """Authoritative realtime voice session layer."""
 
 import base64
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 from uuid import uuid4
@@ -161,6 +162,7 @@ class VoiceSessionService:
         transcript: str,
         *,
         session: Session,
+        transcript_metadata: dict[str, object] | None = None,
     ) -> list[VoiceEvent]:
         """Send final user text through the existing appointment agent."""
 
@@ -171,7 +173,7 @@ class VoiceSessionService:
         final_event = self._record(
             state,
             VoiceEventType.TRANSCRIPT_FINAL,
-            payload={"text": transcript},
+            payload={"text": transcript, **(transcript_metadata or {})},
         )
 
         generation_id = self._new_generation(state)
@@ -181,11 +183,13 @@ class VoiceSessionService:
             generation_id=generation_id,
             payload={"status": VoiceSessionStatus.THINKING.value},
         )
+        agent_started = time.perf_counter()
         result = self._agent_service.respond(
             transcript,
             session=session,
             thread_id=state.thread_id,
         )
+        agent_seconds = time.perf_counter() - agent_started
         state.thread_id = result.thread_id
         if not self.is_generation_active(voice_session_id, generation_id):
             return [final_event, created]
@@ -195,7 +199,7 @@ class VoiceSessionService:
             state,
             VoiceEventType.RESPONSE_TEXT_DONE,
             generation_id=generation_id,
-            payload={"text": result.response},
+            payload={"text": result.response, "agent_seconds": agent_seconds},
         )
         self._transition(state, VoiceSessionStatus.IDLE)
         return [final_event, created, done]
@@ -240,6 +244,10 @@ class VoiceSessionService:
                         voice_session_id,
                         result.text.strip(),
                         session=session,
+                        transcript_metadata={
+                            "audio_duration_seconds": result.duration_seconds,
+                            "stt_inference_seconds": result.inference_seconds,
+                        },
                     )
                 )
                 response_done = next(
@@ -260,6 +268,20 @@ class VoiceSessionService:
                         )
                     )
         return emitted
+
+    def prepare_speech_stack(self) -> dict[str, float]:
+        """Warm lazy speech providers once when the first real Web Call starts."""
+
+        timings: dict[str, float] = {}
+        if self._speech_to_text is not None and hasattr(self._speech_to_text, "_model"):
+            started = time.perf_counter()
+            self._speech_to_text._model()
+            timings["stt_prepare_seconds"] = time.perf_counter() - started
+        if self._text_to_speech is not None and hasattr(self._text_to_speech, "_load"):
+            started = time.perf_counter()
+            self._text_to_speech._load()
+            timings["tts_prepare_seconds"] = time.perf_counter() - started
+        return timings
 
     def synthesize_response_audio(
         self,

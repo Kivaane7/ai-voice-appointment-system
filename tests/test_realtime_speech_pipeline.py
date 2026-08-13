@@ -108,6 +108,26 @@ class RecordingTts:
         self.cancelled.append(generation_id)
 
 
+class WarmableStt(RecordingStt):
+    def __init__(self) -> None:
+        super().__init__()
+        self.model_loads = 0
+
+    def _model(self):
+        self.model_loads += 1
+        return object()
+
+
+class WarmableTts(RecordingTts):
+    def __init__(self) -> None:
+        super().__init__()
+        self.loads = 0
+
+    def _load(self):
+        self.loads += 1
+        return object(), {}
+
+
 class DummyCheckpointer:
     pass
 
@@ -280,3 +300,40 @@ def test_thread_continuity_across_chat_and_web_call() -> None:
 
     assert state.thread_id == thread_id
     assert runtime.agent.calls[0]["thread_id"] == thread_id
+
+
+def test_speech_stack_prepare_loads_models_without_audio_turn_state() -> None:
+    agent = RecordingAgentService()
+    stt = WarmableStt()
+    tts = WarmableTts()
+    service = VoiceSessionService(
+        agent,
+        vad_factory=ScriptedVad,
+        speech_to_text=stt,
+        text_to_speech=tts,
+    )
+    state = service.create_session(thread_id="thread-a")
+
+    timings = service.prepare_speech_stack()
+
+    assert stt.model_loads == 1
+    assert tts.loads == 1
+    assert "stt_prepare_seconds" in timings
+    assert "tts_prepare_seconds" in timings
+    assert state.thread_id == "thread-a"
+    assert state.status == VoiceSessionStatus.IDLE
+
+
+def test_websocket_route_uses_worker_thread_boundary_for_speech() -> None:
+    source = open("app/api/routes/voice.py", encoding="utf-8").read()
+
+    assert "asyncio.to_thread" in source
+    assert "_process_audio_frame_sync" in source
+    assert "_process_final_transcript_sync" in source
+
+
+def test_pocket_tts_adapter_uses_streaming_generation_api() -> None:
+    source = open("app/voice/providers.py", encoding="utf-8").read()
+
+    assert "generate_audio_stream" in source
+    assert "first_audio_seconds" in source

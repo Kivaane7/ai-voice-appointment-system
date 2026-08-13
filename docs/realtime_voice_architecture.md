@@ -488,3 +488,137 @@ approved telephone provider adapter
 ```
 
 Do not start WebRTC or telephony until the Web Call smoke test is accepted.
+
+## Realtime Latency — Phase 2B Warm Session
+
+Date: 2026-08-13
+
+Phase 2B separates cold startup from normal warm conversation latency.
+
+### Provider lifecycle
+
+- Normal chat and `/agent/message` do not load speech models.
+- First real Web Call session prepares the speech stack once.
+- `FasterWhisperSpeechToText` caches the `small.en` model per process/config.
+- `PocketTextToSpeech` caches the Pocket TTS model and `alba` voice state per process.
+- Silero VAD keeps mutable speech state per voice session.
+- Blocking STT/TTS work is run behind the WebSocket route through a worker-thread boundary.
+
+### Storage
+
+Current local paths remain on D:
+
+```text
+HF_HOME=D:\techorin-ai-cache\huggingface
+HF_HUB_CACHE=D:\techorin-ai-cache\huggingface\hub
+TEMP=D:\techorin-ai-cache\temp
+TMP=D:\techorin-ai-cache\temp
+```
+
+Measured free space:
+
+| Drive | Free |
+|---|---:|
+| C: | 10.0 GB |
+| D: | 222.43 GB |
+
+C: increased mainly because the project-local `.venv` grew to about 1.11 GB
+after installing CPU PyTorch and speech dependencies. Hugging Face models and
+generated audio remained on D:.
+
+### STT warm measurements
+
+Known phrase:
+
+```text
+I want to book an appointment tomorrow afternoon.
+```
+
+Audio duration: 2.32 s.
+
+| Measurement | Seconds | RTF |
+|---|---:|---:|
+| model load / construction | 3.18 | n/a |
+| transcription run 1 | 1.19 | 0.51 |
+| transcription run 2 | 1.21 | 0.52 |
+| transcription run 3 | 1.23 | 0.53 |
+
+Representative warm STT latency: about 1.21 s.
+
+Decision: keep `small.en`. Warm performance is acceptable enough for a human
+smoke test and gives better reliability than tiny models.
+
+### TTS warm measurements
+
+Phrase:
+
+```text
+Hello. How can I help with your appointment today?
+```
+
+Pocket TTS now uses `generate_audio_stream()` internally.
+
+| Measurement | First audio | Total |
+|---|---:|---:|
+| model/voice init | n/a | 1.72 s |
+| generation run 1 | 0.10 s | 0.70 s |
+| generation run 2 | 0.08 s | 0.62 s |
+| generation run 3 | 0.08 s | 0.65 s |
+
+Representative warm TTS first-audio latency: about 0.08–0.10 s.
+
+### Known-audio end-to-end proof
+
+Observed with cached models:
+
+| Stage | Result |
+|---|---:|
+| Silero VAD detected speech | yes |
+| Silero detection time | 1.55 s |
+| faster-whisper transcript | `I want to book an appointment tomorrow afternoon.` |
+| STT time | 1.28 s |
+| same agent boundary called | yes |
+| agent boundary time with fake test agent | < 0.01 s |
+| TTS total wall time | 0.70 s |
+| TTS first-audio payload metadata | 0.10 s |
+| audio delta events | 30 |
+| audio done event | yes |
+
+For a real Gemini-backed turn, total speech-stop to first audio is estimated as:
+
+```text
+STT warm latency
+        +
+ConversationAgentService / Gemini latency
+        +
+Pocket TTS first-audio latency
+```
+
+Using the measured speech components only:
+
+```text
+~1.2 s STT + agent latency + ~0.1 s TTS first audio
+```
+
+The remaining variable is live agent/model latency for the specific appointment
+workflow turn.
+
+### Manual smoke-test procedure
+
+Manual status remains `MANUAL DEFERRED` until the user tests it.
+
+Procedure:
+
+1. Start FastAPI.
+2. Open the browser demo.
+3. Choose Web Call.
+4. Allow microphone permission.
+5. Say: `I want to book an appointment tomorrow afternoon.`
+6. Confirm the transcript appears in the conversation.
+7. Confirm server-generated assistant audio plays.
+8. Continue one booking turn.
+9. Interrupt the assistant while it is speaking.
+10. Confirm old audio stops and the new user turn is accepted.
+
+Do not mark microphone, listening quality, or barge-in feel as passed until the
+human user performs this test.

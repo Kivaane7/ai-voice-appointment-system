@@ -1,5 +1,6 @@
 """Realtime voice WebSocket foundation."""
 
+import asyncio
 from typing import Any
 from uuid import UUID
 
@@ -51,6 +52,50 @@ def _event_payload(event: VoiceEvent) -> dict[str, Any]:
     if event.payload:
         payload.update(event.payload)
     return payload
+
+
+def _process_audio_frame_sync(
+    voice_service: VoiceSessionService,
+    voice_session_id: str,
+    frame,
+) -> list[VoiceEvent]:
+    with get_session_factory()() as session:
+        return voice_service.accept_audio_frame(
+            voice_session_id,
+            frame,
+            session=session,
+        )
+
+
+def _process_final_transcript_sync(
+    voice_service: VoiceSessionService,
+    voice_session_id: str,
+    text: str,
+) -> list[VoiceEvent]:
+    with get_session_factory()() as session:
+        events = voice_service.accept_final_transcript(
+            voice_session_id,
+            text,
+            session=session,
+        )
+    response_done = next(
+        (
+            emitted
+            for emitted in reversed(events)
+            if emitted.type == VoiceEventType.RESPONSE_TEXT_DONE
+        ),
+        None,
+    )
+    if response_done is not None and response_done.generation_id is not None:
+        response_text = str((response_done.payload or {}).get("text", ""))
+        events.extend(
+            voice_service.synthesize_response_audio(
+                voice_session_id,
+                response_text,
+                generation_id=response_done.generation_id,
+            )
+        )
+    return events
 
 
 async def _send_event(websocket: WebSocket, event: VoiceEvent) -> None:
@@ -117,12 +162,12 @@ async def realtime_voice(websocket: WebSocket) -> None:
                 audio_sequence += 1
                 try:
                     frame = make_audio_frame(payload, sequence=audio_sequence)
-                    with get_session_factory()() as session:
-                        events = voice_service.accept_audio_frame(
-                            active_voice_session_id,
-                            frame,
-                            session=session,
-                        )
+                    events = await asyncio.to_thread(
+                        _process_audio_frame_sync,
+                        voice_service,
+                        active_voice_session_id,
+                        frame,
+                    )
                     for emitted in events:
                         await _send_event(websocket, emitted)
                 except (ValueError, VoiceSessionError) as exc:
@@ -152,6 +197,23 @@ async def realtime_voice(websocket: WebSocket) -> None:
                     )
                     active_voice_session_id = state.voice_session_id
                     await _send_event(websocket, state.events[-1])
+                    try:
+                        timings = await asyncio.to_thread(voice_service.prepare_speech_stack)
+                        if timings:
+                            await websocket.send_json(
+                                {
+                                    "type": VoiceEventType.SESSION_UPDATED.value,
+                                    "voice_session_id": state.voice_session_id,
+                                    "status": "prepared",
+                                    **timings,
+                                }
+                            )
+                    except VoiceSessionError as exc:
+                        await _send_error(
+                            websocket,
+                            message=str(exc),
+                            voice_session_id=state.voice_session_id,
+                        )
                 elif event.type == "input_audio.start":
                     state = voice_service.start_listening(
                         _required_session_id(event, active_voice_session_id)
@@ -170,29 +232,12 @@ async def realtime_voice(websocket: WebSocket) -> None:
                             voice_session_id=event.voice_session_id,
                         )
                         continue
-                    with get_session_factory()() as session:
-                        events = voice_service.accept_final_transcript(
-                            _required_session_id(event, active_voice_session_id),
-                            event.text,
-                            session=session,
-                        )
-                    response_done = next(
-                        (
-                            emitted
-                            for emitted in reversed(events)
-                            if emitted.type == VoiceEventType.RESPONSE_TEXT_DONE
-                        ),
-                        None,
+                    events = await asyncio.to_thread(
+                        _process_final_transcript_sync,
+                        voice_service,
+                        _required_session_id(event, active_voice_session_id),
+                        event.text,
                     )
-                    if response_done is not None and response_done.generation_id is not None:
-                        text = str((response_done.payload or {}).get("text", ""))
-                        events.extend(
-                            voice_service.synthesize_response_audio(
-                                _required_session_id(event, active_voice_session_id),
-                                text,
-                                generation_id=response_done.generation_id,
-                            )
-                        )
                     for emitted in events:
                         await _send_event(websocket, emitted)
                 elif event.type == "response.cancel":

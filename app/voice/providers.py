@@ -12,7 +12,6 @@ import numpy as np
 from app.voice.audio import (
     VOICE_CHANNELS,
     VOICE_SAMPLE_RATE,
-    chunk_pcm16,
     float32_to_pcm16_bytes,
     pcm16_bytes_to_float32,
     validate_pcm16_mono_16khz,
@@ -232,26 +231,33 @@ class PocketTextToSpeech:
             return SpeechSynthesisResult([], VOICE_SAMPLE_RATE, VOICE_CHANNELS, 0.0)
         started = time.perf_counter()
         model, voice_state = self._load()
-        audio_tensor = model.generate_audio(voice_state, text)
-        first_audio_seconds = time.perf_counter() - started
+        frames: list[AudioFrame] = []
+        sample_count = 0
+        first_audio_seconds: float | None = None
+        for index, audio_tensor in enumerate(
+            model.generate_audio_stream(voice_state, text),
+            start=1,
+        ):
+            if first_audio_seconds is None:
+                first_audio_seconds = time.perf_counter() - started
+            if generation_id in self._cancelled_generations:
+                return SpeechSynthesisResult([], model.sample_rate, VOICE_CHANNELS, 0.0)
+            samples = audio_tensor.detach().cpu().numpy().astype(np.float32)
+            sample_count += samples.shape[0]
+            frames.append(
+                AudioFrame(
+                    payload=float32_to_pcm16_bytes(samples),
+                    format=AudioFormat(sample_rate=model.sample_rate, channels=VOICE_CHANNELS),
+                    sequence=index,
+                )
+            )
         if generation_id in self._cancelled_generations:
             return SpeechSynthesisResult([], model.sample_rate, VOICE_CHANNELS, 0.0)
-        samples = audio_tensor.detach().cpu().numpy().astype(np.float32)
-        payload = float32_to_pcm16_bytes(samples)
-        chunks = chunk_pcm16(payload, chunk_ms=self.config.chunk_ms, sample_rate=model.sample_rate)
-        frames = [
-            AudioFrame(
-                payload=chunk,
-                format=AudioFormat(sample_rate=model.sample_rate, channels=VOICE_CHANNELS),
-                sequence=index,
-            )
-            for index, chunk in enumerate(chunks, start=1)
-        ]
         return SpeechSynthesisResult(
             frames=frames,
             sample_rate=model.sample_rate,
             channels=VOICE_CHANNELS,
-            duration_seconds=samples.shape[0] / float(model.sample_rate),
+            duration_seconds=sample_count / float(model.sample_rate),
             first_audio_seconds=first_audio_seconds,
             total_seconds=time.perf_counter() - started,
         )
