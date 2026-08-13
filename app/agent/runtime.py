@@ -19,6 +19,11 @@ from app.services.cancellation import CancellationExecutionService
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.rescheduling import RescheduleExecutionService
 from app.services.rescheduling_conversation import RescheduleConversationService
+from app.voice.providers import (
+    FasterWhisperSpeechToText,
+    PocketTextToSpeech,
+    SileroVoiceActivityDetector,
+)
 from app.voice.session import VoiceSessionService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
@@ -93,7 +98,12 @@ def create_agent_runtime(
                 result_limit=settings.catalog_result_limit,
             ),
         )
-        voice_session_service = VoiceSessionService(service)
+        voice_session_service = VoiceSessionService(
+            service,
+            vad_factory=SileroVoiceActivityDetector,
+            speech_to_text=FasterWhisperSpeechToText(),
+            text_to_speech=PocketTextToSpeech(),
+        )
         return AgentRuntime(
             service=service,
             checkpoint_resource=checkpoint_resource,

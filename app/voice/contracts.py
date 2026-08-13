@@ -25,6 +25,8 @@ class VoiceEventType(StrEnum):
     SESSION_UPDATED = "session.updated"
     INPUT_AUDIO_STARTED = "input_audio.started"
     INPUT_AUDIO_STOPPED = "input_audio.stopped"
+    SPEECH_STARTED = "speech_started"
+    SPEECH_STOPPED = "speech_stopped"
     TRANSCRIPT_PARTIAL = "transcript.partial"
     TRANSCRIPT_FINAL = "transcript.final"
     RESPONSE_CREATED = "response.created"
@@ -63,6 +65,27 @@ class AudioFrame:
 
 
 @dataclass(frozen=True)
+class SpeechRecognitionResult:
+    """Final STT output for one completed utterance."""
+
+    text: str
+    duration_seconds: float
+    inference_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class SpeechSynthesisResult:
+    """TTS output plus simple measurable metadata."""
+
+    frames: list[AudioFrame]
+    sample_rate: int
+    channels: int
+    duration_seconds: float
+    first_audio_seconds: float | None = None
+    total_seconds: float | None = None
+
+
+@dataclass(frozen=True)
 class VoiceEvent:
     """One safe realtime event emitted by the voice session layer."""
 
@@ -76,6 +99,9 @@ class VoiceEvent:
 class VoiceActivityDetector(Protocol):
     """Provider-swappable speech activity detector boundary."""
 
+    def reset(self) -> None:
+        """Reset per-session speech state."""
+
     def accept_audio(self, frame: AudioFrame) -> list[VoiceEventType]:
         """Return detected speech lifecycle events for one frame."""
 
@@ -83,11 +109,8 @@ class VoiceActivityDetector(Protocol):
 class SpeechToTextAdapter(Protocol):
     """Provider-swappable STT boundary."""
 
-    def start(self, voice_session_id: str) -> None:
-        """Start STT resources for one voice session."""
-
-    def accept_audio(self, frame: AudioFrame) -> list[VoiceEvent]:
-        """Accept audio and optionally emit partial/final transcript events."""
+    def transcribe(self, audio: bytes, *, sample_rate: int) -> SpeechRecognitionResult:
+        """Transcribe one finalized PCM16 mono utterance."""
 
     def close(self) -> None:
         """Release STT resources."""
@@ -96,7 +119,7 @@ class SpeechToTextAdapter(Protocol):
 class TextToSpeechAdapter(Protocol):
     """Provider-swappable TTS boundary."""
 
-    def synthesize(self, text: str, *, generation_id: int) -> list[AudioFrame]:
+    def synthesize(self, text: str, *, generation_id: int) -> SpeechSynthesisResult:
         """Return audio frames for assistant text."""
 
     def cancel(self, *, generation_id: int) -> None:

@@ -13,6 +13,8 @@
   const REQUEST_TIMEOUT_MS = 30000;
   const VOICE_LISTENING_TIMEOUT_MS = 45000;
   const AGENT_MESSAGE_ENDPOINT = "/agent/message";
+  const REALTIME_VOICE_ENDPOINT = "/voice/realtime";
+  const REALTIME_SAMPLE_RATE = 16000;
 
   /* ── Application State ──────────────────────────────────── */
   let currentThreadId = sessionStorage.getItem(STORAGE_KEY_THREAD) || null;
@@ -27,6 +29,16 @@
   let voiceListeningTimeout = null;
   let currentMode = "chat";       // "chat" | "voice"
   let currentVoiceChannel = "web"; // "web" | "phone"
+  let realtimeSocket = null;
+  let realtimeVoiceSessionId = null;
+  let realtimeMediaStream = null;
+  let realtimeAudioContext = null;
+  let realtimeProcessor = null;
+  let realtimeSource = null;
+  let realtimeSequence = 0;
+  let realtimeActive = false;
+  let currentAudioGenerationId = null;
+  let queuedAudioSources = [];
 
   /* ── DOM — Header ───────────────────────────────────────── */
   const statusIndicator = document.getElementById("status-indicator");
@@ -471,6 +483,222 @@
      SPEECH RECOGNITION
   ───────────────────────────────────────────────────────── */
 
+  function realtimeWsUrl() {
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return protocol + "//" + window.location.host + REALTIME_VOICE_ENDPOINT;
+  }
+
+  function stopRealtimePlaybackForGeneration(generationId) {
+    queuedAudioSources.forEach(function (entry) {
+      if (!generationId || entry.generationId === generationId) {
+        try { entry.source.stop(); } catch (_) {}
+      }
+    });
+    queuedAudioSources = queuedAudioSources.filter(function (entry) {
+      return generationId && entry.generationId !== generationId;
+    });
+  }
+
+  function decodePcm16Base64ToFloat32(audioBase64) {
+    const binary = window.atob(audioBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const samples = new Int16Array(bytes.buffer);
+    const floats = new Float32Array(samples.length);
+    for (let i = 0; i < samples.length; i += 1) {
+      floats[i] = Math.max(-1, Math.min(1, samples[i] / 32768));
+    }
+    return floats;
+  }
+
+  function playRealtimeAudioDelta(event) {
+    if (isMuted || !event.audio) return;
+    if (event.generation_id !== currentAudioGenerationId) return;
+    if (!realtimeAudioContext) {
+      realtimeAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+    }
+    const sampleRate = event.sample_rate || REALTIME_SAMPLE_RATE;
+    const floats = decodePcm16Base64ToFloat32(event.audio);
+    const buffer = realtimeAudioContext.createBuffer(1, floats.length, sampleRate);
+    buffer.copyToChannel(floats, 0);
+    const source = realtimeAudioContext.createBufferSource();
+    source.buffer = buffer;
+    source.connect(realtimeAudioContext.destination);
+    queuedAudioSources.push({ generationId: event.generation_id, source: source });
+    source.onended = function () {
+      queuedAudioSources = queuedAudioSources.filter(function (entry) {
+        return entry.source !== source;
+      });
+    };
+    source.start();
+  }
+
+  function downsampleTo16k(input, inputSampleRate) {
+    if (inputSampleRate === REALTIME_SAMPLE_RATE) return input;
+    const ratio = inputSampleRate / REALTIME_SAMPLE_RATE;
+    const outputLength = Math.floor(input.length / ratio);
+    const output = new Float32Array(outputLength);
+    for (let i = 0; i < outputLength; i += 1) {
+      output[i] = input[Math.floor(i * ratio)];
+    }
+    return output;
+  }
+
+  function float32ToPcm16Bytes(samples) {
+    const bytes = new ArrayBuffer(samples.length * 2);
+    const view = new DataView(bytes);
+    for (let i = 0; i < samples.length; i += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+    }
+    return bytes;
+  }
+
+  function sendRealtimeAudio(inputSamples, inputSampleRate) {
+    if (!realtimeSocket || realtimeSocket.readyState !== WebSocket.OPEN) return;
+    if (!realtimeVoiceSessionId || !realtimeActive) return;
+    const mono16k = downsampleTo16k(inputSamples, inputSampleRate);
+    const pcm16 = float32ToPcm16Bytes(mono16k);
+    realtimeSequence += 1;
+    realtimeSocket.send(pcm16);
+  }
+
+  function handleRealtimeVoiceEvent(event) {
+    if (event.type === "session.created") {
+      realtimeVoiceSessionId = event.voice_session_id;
+      if (event.thread_id) {
+        currentThreadId = event.thread_id;
+        sessionStorage.setItem(STORAGE_KEY_THREAD, event.thread_id);
+      }
+      setVoiceOrbState("listening", "Listening…", "Speak naturally. Server VAD is listening.");
+      showVoiceControls("listening");
+    } else if (event.type === "speech_started") {
+      stopRealtimePlaybackForGeneration(currentAudioGenerationId);
+      setVoiceOrbState("listening", "Listening…", "I hear you. Keep speaking.");
+    } else if (event.type === "speech_stopped") {
+      setVoiceOrbState("transcribing", "Transcribing…", "Converting your speech to text.");
+    } else if (event.type === "transcript.final") {
+      const text = event.text || "";
+      voiceFinalTranscriptBuffer = text;
+      if (messageInput) messageInput.value = text;
+      updateVoiceTranscriptReview(text);
+      appendMessage("You", text);
+      setVoiceOrbState("thinking", "Thinking…", "Your receptionist is checking the appointment system.");
+    } else if (event.type === "response.created") {
+      currentAudioGenerationId = event.generation_id;
+      setVoiceOrbState("thinking", "Thinking…", "Preparing a response.");
+    } else if (event.type === "response.text.done") {
+      if (event.thread_id) {
+        currentThreadId = event.thread_id;
+        sessionStorage.setItem(STORAGE_KEY_THREAD, event.thread_id);
+      }
+      appendMessage("Receptionist", event.text || "");
+      setVoiceOrbState("speaking", "Speaking…", "Playing server-generated assistant audio.");
+    } else if (event.type === "response.audio.delta") {
+      playRealtimeAudioDelta(event);
+    } else if (event.type === "response.audio.done") {
+      setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk again.");
+    } else if (event.type === "response.cancelled") {
+      stopRealtimePlaybackForGeneration(event.generation_id);
+      setVoiceOrbState("interrupted", "Interrupted", "Listening for your new request.");
+    } else if (event.type === "session.error") {
+      appendMessage("Notice", event.error || "Realtime voice error.");
+      setVoiceOrbState("error", "Voice error", event.error || "Please try again.");
+    } else if (event.type === "session.ended") {
+      setVoiceOrbState("idle", "Ready when you are", "Click Web call to start.");
+    }
+  }
+
+  async function startRealtimeWebCall() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.WebSocket) {
+      return false;
+    }
+    clearMicrophonePermissionWarning();
+    stopRealtimePlaybackForGeneration();
+    realtimeActive = true;
+    realtimeSequence = 0;
+    realtimeSocket = new WebSocket(realtimeWsUrl());
+    realtimeSocket.binaryType = "arraybuffer";
+    realtimeSocket.onmessage = function (message) {
+      try { handleRealtimeVoiceEvent(JSON.parse(message.data)); } catch (err) {
+        console.warn("Realtime voice event error:", err);
+      }
+    };
+    realtimeSocket.onerror = function () {
+      setVoiceOrbState("error", "Disconnected", "Realtime Web Call connection failed.");
+    };
+    realtimeSocket.onclose = function () {
+      realtimeActive = false;
+      showVoiceControls("idle");
+      setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
+    };
+    await new Promise(function (resolve, reject) {
+      realtimeSocket.onopen = resolve;
+      realtimeSocket.onerror = reject;
+    });
+    realtimeSocket.send(JSON.stringify({
+      type: "session.create",
+      thread_id: currentThreadId || null,
+    }));
+    realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    realtimeAudioContext = new (window.AudioContext || window.webkitAudioContext)();
+    if (realtimeAudioContext.audioWorklet) {
+      // AudioWorklet is the preferred production path; this first prototype
+      // uses ScriptProcessor fallback to avoid adding another UI/file surface.
+    }
+    realtimeSource = realtimeAudioContext.createMediaStreamSource(realtimeMediaStream);
+    realtimeProcessor = realtimeAudioContext.createScriptProcessor(4096, 1, 1);
+    realtimeProcessor.onaudioprocess = function (event) {
+      const input = event.inputBuffer.getChannelData(0);
+      sendRealtimeAudio(input, realtimeAudioContext.sampleRate);
+    };
+    realtimeSource.connect(realtimeProcessor);
+    realtimeProcessor.connect(realtimeAudioContext.destination);
+    isListening = true;
+    manualListening = true;
+    setVoiceOrbState("connecting", "Connecting…", "Starting realtime Web Call.");
+    showVoiceControls("listening");
+    return true;
+  }
+
+  function stopRealtimeWebCall() {
+    realtimeActive = false;
+    isListening = false;
+    manualListening = false;
+    stopRealtimePlaybackForGeneration();
+    if (realtimeProcessor) {
+      try { realtimeProcessor.disconnect(); } catch (_) {}
+      realtimeProcessor = null;
+    }
+    if (realtimeSource) {
+      try { realtimeSource.disconnect(); } catch (_) {}
+      realtimeSource = null;
+    }
+    if (realtimeMediaStream) {
+      realtimeMediaStream.getTracks().forEach(function (track) { track.stop(); });
+      realtimeMediaStream = null;
+    }
+    if (realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN) {
+      realtimeSocket.send(JSON.stringify({
+        type: "session.close",
+        voice_session_id: realtimeVoiceSessionId,
+      }));
+      realtimeSocket.close();
+    }
+    realtimeSocket = null;
+    realtimeVoiceSessionId = null;
+    showVoiceControls("idle");
+  }
+
   function cancelAssistantSpeechForBargeIn() {
     if ("speechSynthesis" in window) {
       try { window.speechSynthesis.cancel(); } catch (_) {}
@@ -690,6 +918,7 @@
       window.speechSynthesis.cancel();
     }
     isAssistantSpeaking = false;
+    stopRealtimeWebCall();
     stopRecognitionFor("new-conversation");
 
     // Clear thread
@@ -716,10 +945,16 @@
      START SPEAKING ACTION
   ───────────────────────────────────────────────────────── */
 
-  function startSpeaking() {
+  async function startSpeaking() {
     cancelAssistantSpeechForBargeIn();
     clearVoiceTimers();
     if (isListening) return;
+    try {
+      if (await startRealtimeWebCall()) return;
+    } catch (err) {
+      console.warn("Realtime Web Call unavailable, falling back to browser recognition:", err);
+      stopRealtimeWebCall();
+    }
     if (!recognition) {
       recognition = initSpeechRecognition();
     }
@@ -764,6 +999,10 @@
       // Web call button also acts as start/stop toggle
       if (isListening) {
         // Stop listening
+        if (realtimeActive) {
+          stopRealtimeWebCall();
+          return;
+        }
         manualListening = false;
         clearVoiceTimers();
         if (recognition) {
@@ -811,6 +1050,10 @@
     btnStopListening.addEventListener("click", function () {
       manualListening = false;
       clearVoiceTimers();
+      if (realtimeActive) {
+        stopRealtimeWebCall();
+        return;
+      }
       if (recognition && isListening) {
         try { recognition.stop(); } catch (_) {}
       }

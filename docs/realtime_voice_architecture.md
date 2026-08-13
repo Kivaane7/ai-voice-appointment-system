@@ -262,4 +262,229 @@ TMP=D:\techorin-ai-cache\temp
 TEMP=D:\techorin-ai-cache\temp
 ```
 
-No models are downloaded in this phase.
+## Actual Speech Pipeline — Realtime Web Call Phase
+
+Date: 2026-08-13
+
+The realtime Web Call now has a first server-backed speech path:
+
+```text
+Browser microphone
+        ↓
+navigator.mediaDevices.getUserMedia
+        ↓
+Web Audio capture
+        ↓
+PCM16 mono 16 kHz binary WebSocket frames
+        ↓
+/voice/realtime
+        ↓
+Silero VAD
+        ↓
+faster-whisper small.en CPU INT8
+        ↓
+VoiceSessionService
+        ↓
+ConversationAgentService
+        ↓
+LangGraph + appointment business services
+        ↓
+assistant text
+        ↓
+Pocket TTS
+        ↓
+response.audio.delta events
+        ↓
+browser Web Audio playback
+```
+
+There is still only one appointment brain:
+
+```text
+ConversationAgentService
+        ↓
+LangGraph
+        ↓
+booking / cancellation / rescheduling / reminders / PostgreSQL
+```
+
+The speech layer does not duplicate booking, cancellation, rescheduling,
+availability, reminders, HITL, tenant, or model-selection logic.
+
+### Implemented provider adapters
+
+- `SileroVoiceActivityDetector`
+  - package: `silero-vad`
+  - ONNX load path: `load_silero_vad(onnx=True)`
+  - target input: PCM16 mono 16 kHz
+  - default threshold: `0.5`
+  - per-session buffer/state
+- `FasterWhisperSpeechToText`
+  - package: `faster-whisper`
+  - model: `small.en`
+  - device: `cpu`
+  - compute type: `int8`
+  - CPU threads: conservative half-core cap, max 4
+  - model cache/download root: D: Hugging Face cache
+- `PocketTextToSpeech`
+  - package: `pocket-tts`
+  - voice: built-in `alba`
+  - output: PCM audio chunks sent as `response.audio.delta`
+
+`small.en` was selected instead of `tiny` because the assistant must understand
+appointment requests reliably enough for a TL demo. It was selected instead of
+medium/large because this is a realtime call path where CPU latency, memory,
+and disk use matter.
+
+Provider imports remain outside business services. Normal `/agent/message`
+chat does not call STT or TTS.
+
+### Realtime event additions
+
+The WebSocket now supports JSON controls plus binary PCM frames.
+
+Binary client frames must be:
+
+```text
+PCM16
+mono
+16 kHz
+little-endian
+```
+
+Additional event meanings:
+
+| Event | Direction | Purpose |
+|---|---|---|
+| `speech_started` | server → client | Silero detected user speech |
+| `speech_stopped` | server → client | Silero detected end of user speech |
+| `response.audio.delta` | server → client | base64 PCM assistant audio chunk |
+| `response.audio.done` | server → client | server TTS audio complete |
+
+Malformed binary frames return `session.error`.
+
+### Local D: cache strategy
+
+Speech model work must avoid filling `C:`.
+
+Local development cache paths:
+
+```text
+D:\techorin-ai-cache\huggingface
+D:\techorin-ai-cache\huggingface\hub
+D:\techorin-ai-cache\temp
+D:\techorin-ai-cache\pip
+```
+
+Local process environment variables:
+
+```text
+HF_HOME=D:\techorin-ai-cache\huggingface
+HF_HUB_CACHE=D:\techorin-ai-cache\huggingface\hub
+TMP=D:\techorin-ai-cache\temp
+TEMP=D:\techorin-ai-cache\temp
+PIP_CACHE_DIR=D:\techorin-ai-cache\pip
+```
+
+Do not commit model files, generated WAV files, or cache folders.
+
+### Known-audio proof
+
+Known generated WAV:
+
+```text
+D:\techorin-ai-cache\temp\known_booking_phrase.wav
+```
+
+Expected phrase:
+
+```text
+I want to book an appointment tomorrow afternoon.
+```
+
+Observed on 2026-08-13:
+
+| Measurement | Result |
+|---|---:|
+| audio duration | 2.32 s |
+| Silero speech detected | yes |
+| Silero timestamps | 0.0 s → 2.3 s |
+| Silero detection time | 0.326 s |
+| faster-whisper transcript | `I want to book an appointment tomorrow afternoon.` |
+| STT inference time | 57.20 s |
+| STT real-time factor | 24.66 |
+
+The STT result was semantically exact. The latency includes first-run
+download/model-load cost and is not yet an optimized warm-session benchmark.
+
+### Pocket TTS proof
+
+Phrase:
+
+```text
+Hello. How can I help with your appointment today?
+```
+
+Observed on 2026-08-13:
+
+| Measurement | Result |
+|---|---:|
+| frames | 33 |
+| samples | 63,360 |
+| sample rate | 24,000 Hz |
+| channels | 1 |
+| audio duration | 2.64 s |
+| first audio / generation time | 4.94 s |
+| total generation time | 4.94 s |
+
+The proof verifies valid non-empty audio and metadata. Human audible quality is
+manual-deferred.
+
+### Browser Web Call vs Browser Voice fallback
+
+There are now two separate browser voice paths:
+
+| Path | Input | STT | Output |
+|---|---|---|---|
+| Real Web Call | `getUserMedia` + Web Audio PCM | server faster-whisper | server Pocket TTS audio |
+| Browser Voice fallback | `SpeechRecognition` / `webkitSpeechRecognition` | browser/provider | browser `speechSynthesis` |
+
+The fallback is intentionally preserved for browsers/environments where the
+real Web Call cannot start.
+
+Phone Call remains Coming Soon. No telephony is implemented.
+
+### Manual smoke test status
+
+Automated proof is complete for:
+
+- binary PCM WebSocket acceptance
+- VAD/STT/TTS adapter boundaries
+- transcript handoff into the same `ConversationAgentService`
+- server audio event emission
+- browser real Web Call code path
+- stale audio suppression by generation ID
+- fallback preservation
+
+Manual-deferred:
+
+- actual human microphone speech in Edge
+- subjective microphone capture quality
+- subjective Pocket TTS listening quality
+- human-feel barge-in timing
+
+### Next stages
+
+Immediate next phase after human smoke test:
+
+```text
+Warm-session latency hardening
+        ↓
+AudioWorklet file-based capture path
+        ↓
+WebRTC transport
+        ↓
+approved telephone provider adapter
+```
+
+Do not start WebRTC or telephony until the Web Call smoke test is accepted.

@@ -83,6 +83,55 @@ def test_demo_static_javascript() -> None:
         assert "SpeechRecognition" in response.text
 
 
+def test_demo_js_real_web_call_uses_getusermedia_websocket_pcm_path() -> None:
+    """Real Web Call captures browser PCM and sends it to /voice/realtime."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert 'const REALTIME_VOICE_ENDPOINT = "/voice/realtime";' in js_text
+        assert "navigator.mediaDevices.getUserMedia" in js_text
+        assert "new WebSocket(realtimeWsUrl())" in js_text
+        assert "binaryType = \"arraybuffer\"" in js_text
+        assert "downsampleTo16k" in js_text
+        assert "float32ToPcm16Bytes" in js_text
+        assert "realtimeSocket.send(pcm16)" in js_text
+        assert "AudioWorklet" in js_text or "audioWorklet" in js_text
+
+
+def test_demo_js_real_web_call_plays_server_audio_without_speechsynthesis() -> None:
+    """The real Web Call path plays server PCM chunks, not browser speech synthesis."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        real_block = js_text.split("function handleRealtimeVoiceEvent(event)")[1].split(
+            "function cancelAssistantSpeechForBargeIn()"
+        )[0]
+        assert "response.audio.delta" in real_block
+        assert "playRealtimeAudioDelta(event)" in real_block
+        assert "createBufferSource" in js_text
+        assert "speechSynthesis" not in real_block
+
+
+def test_demo_js_realtime_playback_is_generation_guarded() -> None:
+    """Browser rejects stale audio and clears old playback on cancellation."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "let currentAudioGenerationId = null;" in js_text
+        assert "function stopRealtimePlaybackForGeneration(generationId)" in js_text
+        assert "event.generation_id !== currentAudioGenerationId" in js_text
+        assert 'event.type === "response.cancelled"' in js_text
+
+
 def test_demo_js_sessionstorage_handling() -> None:
     """Verify app.js reads, stores, and removes thread_id via sessionStorage."""
 

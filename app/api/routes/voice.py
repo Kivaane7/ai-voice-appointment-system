@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.api.routes.agent import get_conversation_agent_service
 from app.db.session import get_session_factory
+from app.voice.audio import make_audio_frame
 from app.voice.contracts import VoiceEvent, VoiceEventType
 from app.voice.session import VoiceSessionError, VoiceSessionService
 
@@ -89,17 +90,62 @@ async def realtime_voice(websocket: WebSocket) -> None:
         return
     voice_service: VoiceSessionService = runtime.voice_session_service
     active_voice_session_id: str | None = None
+    audio_sequence = 0
 
     try:
         while True:
-            raw = await websocket.receive_json()
             try:
-                event = VoiceRealtimeClientEvent.model_validate(raw)
-            except ValidationError:
+                raw_message = await websocket.receive()
+            except RuntimeError as exc:
+                if "disconnect" in str(exc).lower():
+                    raise WebSocketDisconnect from exc
+                raise
+            if raw_message.get("type") == "websocket.disconnect":
+                raise WebSocketDisconnect
+            if "bytes" in raw_message and raw_message["bytes"] is not None:
+                if active_voice_session_id is None:
+                    await _send_error(websocket, message="Create a voice session before sending audio.")
+                    continue
+                payload = raw_message["bytes"]
+                if not payload or len(payload) % 2:
+                    await _send_error(
+                        websocket,
+                        message="Malformed binary audio frame. Expected PCM16 bytes.",
+                        voice_session_id=active_voice_session_id,
+                    )
+                    continue
+                audio_sequence += 1
+                try:
+                    frame = make_audio_frame(payload, sequence=audio_sequence)
+                    with get_session_factory()() as session:
+                        events = voice_service.accept_audio_frame(
+                            active_voice_session_id,
+                            frame,
+                            session=session,
+                        )
+                    for emitted in events:
+                        await _send_event(websocket, emitted)
+                except (ValueError, VoiceSessionError) as exc:
+                    await _send_error(
+                        websocket,
+                        message=str(exc),
+                        voice_session_id=active_voice_session_id,
+                    )
+                continue
+
+            if "text" not in raw_message or raw_message["text"] is None:
+                await _send_error(websocket, message="Unsupported WebSocket frame.")
+                continue
+
+            try:
+                raw = VoiceRealtimeClientEvent.model_validate_json(raw_message["text"])
+            except (ValidationError, ValueError):
                 await _send_error(websocket, message="Malformed voice event.")
                 continue
 
             try:
+                event = raw
+
                 if event.type == "session.create":
                     state = voice_service.create_session(
                         thread_id=str(event.thread_id) if event.thread_id else None
@@ -129,6 +175,23 @@ async def realtime_voice(websocket: WebSocket) -> None:
                             _required_session_id(event, active_voice_session_id),
                             event.text,
                             session=session,
+                        )
+                    response_done = next(
+                        (
+                            emitted
+                            for emitted in reversed(events)
+                            if emitted.type == VoiceEventType.RESPONSE_TEXT_DONE
+                        ),
+                        None,
+                    )
+                    if response_done is not None and response_done.generation_id is not None:
+                        text = str((response_done.payload or {}).get("text", ""))
+                        events.extend(
+                            voice_service.synthesize_response_audio(
+                                _required_session_id(event, active_voice_session_id),
+                                text,
+                                generation_id=response_done.generation_id,
+                            )
                         )
                     for emitted in events:
                         await _send_event(websocket, emitted)

@@ -1,15 +1,21 @@
 """Authoritative realtime voice session layer."""
 
+import base64
 from dataclasses import dataclass, field
+from typing import Callable
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
 from app.services.agent import ConversationAgentService
+from app.voice.audio import VOICE_SAMPLE_RATE, validate_pcm16_mono_16khz
 from app.voice.contracts import (
     AudioFrame,
+    SpeechToTextAdapter,
+    TextToSpeechAdapter,
     VoiceEvent,
     VoiceEventType,
+    VoiceActivityDetector,
     VoiceSessionStatus,
 )
 
@@ -28,6 +34,8 @@ class VoiceSessionState:
     generation_id: int = 0
     active_generation_id: int | None = None
     transcript_buffer: str = ""
+    utterance_buffer: bytearray = field(default_factory=bytearray)
+    vad: VoiceActivityDetector | None = None
     closed: bool = False
     events: list[VoiceEvent] = field(default_factory=list)
 
@@ -39,6 +47,7 @@ class VoiceSessionService:
         VoiceSessionStatus.IDLE: {
             VoiceSessionStatus.LISTENING,
             VoiceSessionStatus.TRANSCRIBING,
+            VoiceSessionStatus.INTERRUPTED,
             VoiceSessionStatus.ENDED,
             VoiceSessionStatus.ERROR,
         },
@@ -77,8 +86,18 @@ class VoiceSessionService:
         VoiceSessionStatus.ERROR: {VoiceSessionStatus.ENDED},
     }
 
-    def __init__(self, agent_service: ConversationAgentService) -> None:
+    def __init__(
+        self,
+        agent_service: ConversationAgentService,
+        *,
+        vad_factory: Callable[[], VoiceActivityDetector] | None = None,
+        speech_to_text: SpeechToTextAdapter | None = None,
+        text_to_speech: TextToSpeechAdapter | None = None,
+    ) -> None:
         self._agent_service = agent_service
+        self._vad_factory = vad_factory
+        self._speech_to_text = speech_to_text
+        self._text_to_speech = text_to_speech
         self._sessions: dict[str, VoiceSessionState] = {}
 
     def create_session(self, *, thread_id: str | None = None) -> VoiceSessionState:
@@ -88,6 +107,7 @@ class VoiceSessionService:
         state = VoiceSessionState(
             voice_session_id=voice_session_id,
             thread_id=thread_id,
+            vad=self._vad_factory() if self._vad_factory else None,
         )
         self._sessions[voice_session_id] = state
         self._record(
@@ -180,10 +200,112 @@ class VoiceSessionService:
         self._transition(state, VoiceSessionStatus.IDLE)
         return [final_event, created, done]
 
+    def accept_audio_frame(
+        self,
+        voice_session_id: str,
+        frame: AudioFrame,
+        *,
+        session: Session,
+    ) -> list[VoiceEvent]:
+        """Accept one real browser PCM frame and complete a turn when VAD stops."""
+
+        validate_pcm16_mono_16khz(frame)
+        state = self.get_session(voice_session_id)
+        if state.vad is None or self._speech_to_text is None:
+            raise VoiceSessionError("Realtime speech adapters are not configured.")
+
+        emitted: list[VoiceEvent] = []
+        vad_events = state.vad.accept_audio(frame)
+
+        if VoiceEventType.SPEECH_STARTED in vad_events:
+            if state.active_generation_id is not None:
+                emitted.append(self.cancel_active_response(voice_session_id))
+            state.utterance_buffer.clear()
+            if state.status in {VoiceSessionStatus.IDLE, VoiceSessionStatus.INTERRUPTED}:
+                self.start_listening(voice_session_id)
+            emitted.append(self._record(state, VoiceEventType.SPEECH_STARTED))
+
+        if state.status == VoiceSessionStatus.LISTENING:
+            state.utterance_buffer.extend(frame.payload)
+
+        if VoiceEventType.SPEECH_STOPPED in vad_events:
+            emitted.append(self._record(state, VoiceEventType.SPEECH_STOPPED))
+            self.stop_listening(voice_session_id)
+            speech = bytes(state.utterance_buffer)
+            state.utterance_buffer.clear()
+            result = self._speech_to_text.transcribe(speech, sample_rate=VOICE_SAMPLE_RATE)
+            if result.text.strip():
+                emitted.extend(
+                    self.accept_final_transcript(
+                        voice_session_id,
+                        result.text.strip(),
+                        session=session,
+                    )
+                )
+                response_done = next(
+                    (
+                        event
+                        for event in reversed(emitted)
+                        if event.type == VoiceEventType.RESPONSE_TEXT_DONE
+                    ),
+                    None,
+                )
+                if response_done is not None and response_done.generation_id is not None:
+                    text = str((response_done.payload or {}).get("text", ""))
+                    emitted.extend(
+                        self.synthesize_response_audio(
+                            voice_session_id,
+                            text,
+                            generation_id=response_done.generation_id,
+                        )
+                    )
+        return emitted
+
+    def synthesize_response_audio(
+        self,
+        voice_session_id: str,
+        text: str,
+        *,
+        generation_id: int,
+    ) -> list[VoiceEvent]:
+        """Generate assistant audio for the current response generation."""
+
+        if self._text_to_speech is None:
+            return []
+        synthesis = self._text_to_speech.synthesize(text, generation_id=generation_id)
+        emitted: list[VoiceEvent] = []
+        for frame in synthesis.frames:
+            event = self.accept_response_audio_frame(
+                voice_session_id,
+                generation_id=generation_id,
+                frame=frame,
+            )
+            if event is not None:
+                emitted.append(event)
+        if self.is_generation_active(voice_session_id, generation_id):
+            state = self.get_session(voice_session_id)
+            emitted.append(
+                self._record(
+                    state,
+                    VoiceEventType.RESPONSE_AUDIO_DONE,
+                    generation_id=generation_id,
+                    payload={
+                        "sample_rate": synthesis.sample_rate,
+                        "channels": synthesis.channels,
+                        "duration_seconds": synthesis.duration_seconds,
+                        "first_audio_seconds": synthesis.first_audio_seconds,
+                        "total_seconds": synthesis.total_seconds,
+                    },
+                )
+            )
+        return emitted
+
     def cancel_active_response(self, voice_session_id: str) -> VoiceEvent:
         """Cancel active response generation and reject stale late output."""
 
         state = self.get_session(voice_session_id)
+        if self._text_to_speech is not None and state.active_generation_id is not None:
+            self._text_to_speech.cancel(generation_id=state.active_generation_id)
         state.generation_id += 1
         cancelled_generation = state.active_generation_id
         state.active_generation_id = None
@@ -230,6 +352,7 @@ class VoiceSessionService:
             VoiceEventType.RESPONSE_AUDIO_DELTA,
             generation_id=generation_id,
             payload={
+                "audio": base64.b64encode(frame.payload).decode("ascii"),
                 "sequence": frame.sequence,
                 "sample_rate": frame.format.sample_rate,
                 "channels": frame.format.channels,
