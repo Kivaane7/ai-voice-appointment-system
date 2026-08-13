@@ -65,9 +65,17 @@ class CancellationConversationService:
         normalized = " ".join(message.casefold().split())
         normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
         return bool(
-            re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
-            or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
+            re.search(r"\b(cancel|cancellation)\b.*\bappointments?\b", normalized)
+            or re.search(r"\bappointments?\b.*\b(cancel|cancellation)\b", normalized)
             or re.search(r"\b(cancel|cancellation)\b.*\bbooking\b", normalized)
+            or re.search(
+                r"\b(cancel|cancellation)\b\s+(?:option\s+)?\d{1,2}\b",
+                normalized,
+            )
+            or re.search(
+                r"\b(cancel|cancellation)\b.*\b(first|second|third|this)\b",
+                normalized,
+            )
             or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
             or re.search(r"\bcancel\b\s+apt-", normalized)
             or normalized == "cancel appointment"
@@ -192,9 +200,14 @@ class CancellationConversationService:
         active = bool(state.get("active"))
         if not active and not self._is_view_appointments_intent(user_message):
             return None
+        normalized_check = re.sub(
+            r"\b(?:reschdeule|reschdule|rescedule|reshedule|resheddule)\b",
+            "reschedule",
+            re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", " ".join(user_message.casefold().split())),
+        )
         if active and state.get("displayed_appointment_candidates") and re.search(
-            r"\b(cancel|reschedule|move)\b|\bchange\b.*\bappointment\b",
-            " ".join(user_message.casefold().split()),
+            r"\b(cancel|cancellation|reschedule|rescheduling|move)\b|\bchange\b.*\bappointment\b",
+            normalized_check,
         ):
             return None
 

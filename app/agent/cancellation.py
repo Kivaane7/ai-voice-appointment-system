@@ -174,6 +174,21 @@ def resolve_displayed_appointment_candidate(
         if " ".join(re.findall(r"[a-z0-9]+", candidate.service_name.casefold()))
         in normalized
     ]
+    if not service_matches:
+        # Fallback to token-based matching for minor variations (e.g. "initial consultancy" -> "Initial Consultation")
+        user_tokens = set(re.findall(r"[a-z0-9]+", customer_choice.casefold())) - {
+            "the", "a", "an", "for", "and", "service", "appointment", "option", "reschedule",
+            "reschdeule", "reschdule", "cancel", "move", "change"
+        }
+        if user_tokens:
+            token_matches = []
+            for candidate in displayed_candidates:
+                cand_tokens = set(re.findall(r"[a-z0-9]+", candidate.service_name.casefold()))
+                if cand_tokens and cand_tokens.intersection(user_tokens):
+                    token_matches.append(candidate)
+            if len(token_matches) == 1:
+                service_matches = token_matches
+
     if service_matches:
         if len(service_matches) == 1:
             return service_matches[0]

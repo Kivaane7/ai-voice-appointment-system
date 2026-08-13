@@ -65,13 +65,23 @@ class RescheduleConversationService:
     def _is_reschedule_intent(message: str) -> bool:
         normalized = " ".join(message.casefold().split())
         normalized = re.sub(
-            r"\b(?:reschdeule|rescedule|reshedule|resheddule)\b",
+            r"\b(?:reschdeule|reschdule|rescedule|reshedule|resheddule)\b",
             "reschedule",
             normalized,
         )
         return bool(
             re.search(r"\b(reschedule|rescheduling)\b", normalized)
             or re.search(r"\bmove\b.*(?:\bappointment\b|\bapt-)", normalized)
+            or re.search(r"\bchange\b.*\bappointment\b", normalized)
+        )
+
+    @staticmethod
+    def _is_explicit_cancel_switch(message: str) -> bool:
+        """Return True if the user explicitly requests cancellation (not abandon)."""
+        normalized = " ".join(message.casefold().split())
+        normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
+        return bool(
+            re.search(r"\b(cancel|cancellation)\b", normalized)
         )
 
     @staticmethod
@@ -595,6 +605,9 @@ class RescheduleConversationService:
                 "Okay, I won't make that change.",
                 RescheduleFlowState.new_conversation(),
             )
+        # Explicit cancel switch — release this workflow and let cancellation take over.
+        if state.active and self._is_explicit_cancel_switch(user_message):
+            return None
         if not state.active:
             if not self._is_reschedule_intent(user_message):
                 return None

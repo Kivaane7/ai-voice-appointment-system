@@ -133,7 +133,7 @@ class ConversationAgentService:
         normalized = " ".join(message.casefold().split())
         normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
         normalized = re.sub(
-            r"\b(?:reschdeule|rescedule|reshedule|resheddule)\b",
+            r"\b(?:reschdeule|reschdule|rescedule|reshedule|resheddule)\b",
             "reschedule",
             normalized,
         )
@@ -142,6 +142,14 @@ class ConversationAgentService:
             re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
             or re.search(r"\b(cancel|cancellation)\b.*\bbooking\b", normalized)
+            or re.search(
+                r"\b(cancel|cancellation)\b\s+(?:option\s+)?\d{1,2}\b",
+                normalized,
+            )
+            or re.search(
+                r"\b(cancel|cancellation)\b.*\b(first|second|third|this)\b",
+                normalized,
+            )
             or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
             or normalized == "cancel appointment"
         ):
@@ -162,7 +170,7 @@ class ConversationAgentService:
         normalized = " ".join(message.casefold().split())
         normalized = re.sub(r"\b(?:canel|cancell|cancelll)\b", "cancel", normalized)
         normalized = re.sub(
-            r"\b(?:reschdeule|rescedule|reshedule|resheddule)\b",
+            r"\b(?:reschdeule|reschdule|rescedule|reshedule|resheddule)\b",
             "reschedule",
             normalized,
         )
@@ -172,6 +180,14 @@ class ConversationAgentService:
             re.search(r"\b(cancel|cancellation)\b.*\bappointment\b", normalized)
             or re.search(r"\bappointment\b.*\b(cancel|cancellation)\b", normalized)
             or re.search(r"\b(cancel|cancellation)\b.*\bbooking\b", normalized)
+            or re.search(
+                r"\b(cancel|cancellation)\b\s+(?:option\s+)?\d{1,2}\b",
+                normalized,
+            )
+            or re.search(
+                r"\b(cancel|cancellation)\b.*\b(first|second|third|this)\b",
+                normalized,
+            )
             or re.search(r"\bi\s+need\s+to\s+cancel\b", normalized)
             or re.search(r"\bcancel\b\s+apt-", normalized)
         ):
@@ -806,6 +822,35 @@ class ConversationAgentService:
                         else None
                     )
                     normalized_message = " ".join(user_message.casefold().split())
+                    normalized_message = re.sub(
+                        r"\b(?:reschdeule|reschdule|rescedule|reshedule|resheddule)\b",
+                        "reschedule",
+                        normalized_message,
+                    )
+                    normalized_message = re.sub(
+                        r"\b(?:canel|cancell|cancelll)\b",
+                        "cancel",
+                        normalized_message,
+                    )
+                    view_operation_requested = bool(
+                        view_candidates
+                        and view_phone
+                        and (
+                            re.search(
+                                r"\b(cancel|cancellation|reschedule|rescheduling|move)\b",
+                                normalized_message,
+                            )
+                            or re.search(
+                                r"\bchange\b.*\bappointment\b",
+                                normalized_message,
+                            )
+                        )
+                    )
+                    active_cancellation_state = snapshot_values.get("cancellation_flow")
+                    cancellation_is_active = (
+                        isinstance(active_cancellation_state, dict)
+                        and bool(active_cancellation_state.get("active"))
+                    )
                     view_reschedule_state = (
                         {
                             "active": True,
@@ -815,7 +860,7 @@ class ConversationAgentService:
                         if view_candidates
                         and view_phone
                         and (
-                            re.search(r"\b(reschedule|move)\b", normalized_message)
+                            re.search(r"\b(reschedule|rescheduling|move)\b", normalized_message)
                             or re.search(
                                 r"\bchange\b.*\bappointment\b",
                                 normalized_message,
@@ -831,7 +876,7 @@ class ConversationAgentService:
                         }
                         if view_candidates
                         and view_phone
-                        and re.search(r"\bcancel\b", normalized_message)
+                        and re.search(r"\b(cancel|cancellation)\b", normalized_message)
                         else snapshot_values.get("cancellation_flow")
                     )
                     view_appointments_turn = (
@@ -841,17 +886,8 @@ class ConversationAgentService:
                             current_state=snapshot_values.get("view_appointments_flow"),
                         )
                         if self._cancellation_conversation is not None
-                        else None
-                    )
-                    reschedule_turn = (
-                        self._reschedule_conversation.process(
-                            session=session,
-                            thread_id=str(conversation.thread_id),
-                            user_message=user_message,
-                            current_state=view_reschedule_state,
-                        )
-                        if self._reschedule_conversation is not None
-                        and view_appointments_turn is None
+                        and not view_operation_requested
+                        and not cancellation_is_active
                         else None
                     )
                     cancellation_turn = (
@@ -862,7 +898,25 @@ class ConversationAgentService:
                             current_state=view_cancellation_state,
                         )
                         if self._cancellation_conversation is not None
-                        and reschedule_turn is None
+                        and view_appointments_turn is None
+                        and (
+                            cancellation_is_active
+                            or re.search(
+                                r"\b(cancel|cancellation)\b",
+                                normalized_message,
+                            )
+                        )
+                        else None
+                    )
+                    reschedule_turn = (
+                        self._reschedule_conversation.process(
+                            session=session,
+                            thread_id=str(conversation.thread_id),
+                            user_message=user_message,
+                            current_state=view_reschedule_state,
+                        )
+                        if self._reschedule_conversation is not None
+                        and cancellation_turn is None
                         and view_appointments_turn is None
                         else None
                     )
@@ -889,7 +943,7 @@ class ConversationAgentService:
                                 "view_appointments_flow": (
                                     view_appointments_turn.view_appointments_flow
                                 ),
-                                "application_response": view_appointments_turn.response,
+                                "application_response": view_appointments_turn.response or None,
                                 "booking_events": [],
                                 "cancellation_events": [],
                                 "reschedule_events": [],
@@ -907,7 +961,7 @@ class ConversationAgentService:
                                         mode="json"
                                     )
                                 ),
-                                "application_response": reschedule_turn.response,
+                                "application_response": reschedule_turn.response or None,
                                 "pending_reschedule_proposal": (
                                     reschedule_turn.pending_proposal.model_dump(
                                         mode="json"
@@ -927,7 +981,7 @@ class ConversationAgentService:
                                         mode="json"
                                     )
                                 ),
-                                "application_response": cancellation_turn.response,
+                                "application_response": cancellation_turn.response or None,
                                 "pending_cancellation_proposal": (
                                     cancellation_turn.pending_proposal.model_dump(
                                         mode="json"
@@ -945,7 +999,7 @@ class ConversationAgentService:
                                 "booking_flow": booking_turn.booking_flow.model_dump(
                                     mode="json"
                                 ),
-                                "application_response": booking_turn.response,
+                                "application_response": booking_turn.response or None,
                                 "pending_booking_proposal": (
                                     booking_turn.pending_proposal.model_dump(mode="json")
                                     if booking_turn.pending_proposal is not None

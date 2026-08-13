@@ -129,6 +129,9 @@ class BookingConversationService:
     @staticmethod
     def _looks_like_slot_selection(message: str) -> bool:
         normalized = " ".join(message.casefold().strip(" .!?").split())
+        # Phone numbers (e.g. 6+ continuous digits or formatted phones) are NOT slot selections
+        if re.search(r"(?:\+|00)?\d[\d\s().-]{5,}\d", normalized) or re.fullmatch(r"\d{6,}", normalized):
+            return False
         return bool(
             re.search(
                 r"\b(?:first|second|third|fourth|fifth|sixth|seventh|"
@@ -136,12 +139,12 @@ class BookingConversationService:
                 r"eight|nine|ten|last|final)\b",
                 normalized,
             )
-            or re.fullmatch(r"(?:option\s+|slot\s+)?\d+", normalized)
-            or re.search(r"\b(?:option|slot)\s+\d+\b", normalized)
+            or re.fullmatch(r"(?:option\s+|slot\s+)?\d{1,2}", normalized)
+            or re.search(r"\b(?:option|slot)\s+\d{1,2}\b", normalized)
             or re.search(
                 r"\b(?:choose|select|pick|number|go with|take|i ll take|"
                 r"i will take)\s+(?:option\s+|slot\s+|number\s+)?"
-                r"(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b",
+                r"(?:one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b",
                 normalized.replace("i'll", "i ll"),
             )
         )
