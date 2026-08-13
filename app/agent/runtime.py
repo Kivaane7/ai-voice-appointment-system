@@ -19,6 +19,7 @@ from app.services.cancellation import CancellationExecutionService
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.rescheduling import RescheduleExecutionService
 from app.services.rescheduling_conversation import RescheduleConversationService
+from app.voice.session import VoiceSessionService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
 ModelFactory = Callable[[Settings], ChatModel]
@@ -30,6 +31,7 @@ class AgentRuntime:
 
     service: ConversationAgentService
     checkpoint_resource: CheckpointResource
+    voice_session_service: VoiceSessionService | None = None
 
     def close(self) -> None:
         """Release checkpoint resources safely."""
@@ -91,9 +93,11 @@ def create_agent_runtime(
                 result_limit=settings.catalog_result_limit,
             ),
         )
+        voice_session_service = VoiceSessionService(service)
         return AgentRuntime(
             service=service,
             checkpoint_resource=checkpoint_resource,
+            voice_session_service=voice_session_service,
         )
     except Exception:
         checkpoint_resource.close()

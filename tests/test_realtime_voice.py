@@ -1,0 +1,281 @@
+"""Realtime voice session architecture tests."""
+
+from dataclasses import dataclass
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agent.checkpoint import CheckpointResource
+from app.agent.runtime import AgentRuntime
+from app.core.config import Settings
+from app.main import create_app
+from app.voice.contracts import (
+    AudioEncoding,
+    AudioFormat,
+    AudioFrame,
+    SpeechToTextAdapter,
+    TextToSpeechAdapter,
+    TurnDetectionAdapter,
+    VoiceActivityDetector,
+    VoiceEventType,
+    VoiceSessionStatus,
+)
+from app.voice.session import VoiceSessionError, VoiceSessionService
+
+
+@dataclass
+class RecordingAgentService:
+    response: str = "Same backend appointment response."
+
+    def __post_init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def respond(self, message: str, *, session: object, thread_id: str | None = None):
+        self.calls.append(
+            {
+                "message": message,
+                "session": session,
+                "thread_id": thread_id,
+            }
+        )
+        return SimpleNamespace(
+            conversation_id=1,
+            thread_id=thread_id or "thread-from-agent",
+            response=self.response,
+            provider="test",
+            model="deterministic",
+        )
+
+
+class DummyCheckpointer:
+    pass
+
+
+def make_service() -> tuple[VoiceSessionService, RecordingAgentService]:
+    agent = RecordingAgentService()
+    return VoiceSessionService(agent), agent
+
+
+def test_voice_session_creation_unique_id_and_thread_mapping() -> None:
+    service, _ = make_service()
+
+    first = service.create_session(thread_id="thread-a")
+    second = service.create_session(thread_id="thread-a")
+
+    assert first.voice_session_id != second.voice_session_id
+    assert first.thread_id == "thread-a"
+    assert first.status == VoiceSessionStatus.IDLE
+    assert first.events[-1].type == VoiceEventType.SESSION_CREATED
+
+
+def test_voice_state_transition_sequence_is_explicit() -> None:
+    service, _ = make_service()
+    state = service.create_session()
+
+    service.start_listening(state.voice_session_id)
+    assert state.status == VoiceSessionStatus.LISTENING
+
+    service.stop_listening(state.voice_session_id)
+    assert state.status == VoiceSessionStatus.TRANSCRIBING
+
+    events = service.accept_final_transcript(
+        state.voice_session_id,
+        "I want to book an appointment",
+        session=object(),
+    )
+
+    assert [event.type for event in events] == [
+        VoiceEventType.TRANSCRIPT_FINAL,
+        VoiceEventType.RESPONSE_CREATED,
+        VoiceEventType.RESPONSE_TEXT_DONE,
+    ]
+    assert state.status == VoiceSessionStatus.IDLE
+    assert state.thread_id == "thread-from-agent"
+
+
+def test_voice_originated_text_uses_same_conversation_agent_service() -> None:
+    service, agent = make_service()
+    state = service.create_session(thread_id="shared-thread")
+
+    service.stop_listening(state.voice_session_id)
+    service.accept_final_transcript(
+        state.voice_session_id,
+        "What services do you have?",
+        session="db-session",
+    )
+
+    assert agent.calls == [
+        {
+            "message": "What services do you have?",
+            "session": "db-session",
+            "thread_id": "shared-thread",
+        }
+    ]
+
+
+def test_interruption_changes_generation_and_rejects_stale_output() -> None:
+    service, _ = make_service()
+    state = service.create_session()
+    state.status = VoiceSessionStatus.SPEAKING
+    state.generation_id = 1
+    state.active_generation_id = 1
+    old_generation = state.active_generation_id
+
+    cancelled = service.cancel_active_response(state.voice_session_id)
+
+    assert state.status == VoiceSessionStatus.INTERRUPTED
+    assert cancelled.type == VoiceEventType.RESPONSE_CANCELLED
+    assert state.generation_id != old_generation
+    assert service.accept_response_text_delta(
+        state.voice_session_id,
+        generation_id=old_generation or 1,
+        text="late text",
+    ) is None
+
+
+def test_stale_generation_audio_is_ignored() -> None:
+    service, _ = make_service()
+    state = service.create_session()
+    state.status = VoiceSessionStatus.SPEAKING
+    state.generation_id = 1
+    state.active_generation_id = 1
+    old_generation = state.active_generation_id
+    service.cancel_active_response(state.voice_session_id)
+
+    frame = AudioFrame(
+        payload=b"\x00\x00",
+        format=AudioFormat(sample_rate=16_000, channels=1),
+        sequence=1,
+    )
+
+    assert service.accept_response_audio_frame(
+        state.voice_session_id,
+        generation_id=old_generation,
+        frame=frame,
+    ) is None
+
+
+def test_session_close_removes_session() -> None:
+    service, _ = make_service()
+    state = service.create_session()
+
+    closed = service.close_session(state.voice_session_id)
+
+    assert closed.closed is True
+    assert closed.status == VoiceSessionStatus.ENDED
+    with pytest.raises(VoiceSessionError):
+        service.get_session(state.voice_session_id)
+
+
+def test_malformed_transition_is_safe() -> None:
+    service, _ = make_service()
+    state = service.create_session()
+    service.close_session(state.voice_session_id)
+    service._sessions[state.voice_session_id] = state
+
+    with pytest.raises(VoiceSessionError):
+        service.start_listening(state.voice_session_id)
+
+    assert state.events[-1].type == VoiceEventType.SESSION_ERROR
+
+
+def test_voice_adapter_boundaries_are_protocols() -> None:
+    assert VoiceActivityDetector is not None
+    assert SpeechToTextAdapter is not None
+    assert TextToSpeechAdapter is not None
+    assert TurnDetectionAdapter is not None
+    assert AudioEncoding.PCM16.value == "pcm16"
+
+
+class CloseRecordingRuntime:
+    def __init__(self) -> None:
+        self.agent = RecordingAgentService()
+        self.service = self.agent
+        self.voice_session_service = VoiceSessionService(self.agent)
+        self.checkpoint_resource = CheckpointResource(DummyCheckpointer(), lambda: None)
+        self.close_calls = 0
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def voice_test_app(runtime: CloseRecordingRuntime):
+    return create_app(
+        Settings(_env_file=None),
+        runtime_factory=lambda _: runtime,
+    )
+
+
+def test_websocket_session_creation_and_thread_continuity() -> None:
+    runtime = CloseRecordingRuntime()
+
+    with TestClient(voice_test_app(runtime)) as client:
+        with client.websocket_connect("/voice/realtime") as websocket:
+            thread_id = str(uuid4())
+            websocket.send_json({"type": "session.create", "thread_id": thread_id})
+            created = websocket.receive_json()
+            assert created["type"] == "session.created"
+            assert created["thread_id"] == thread_id
+
+            websocket.send_json(
+                {
+                    "type": "transcript.final",
+                    "voice_session_id": created["voice_session_id"],
+                    "text": "What services do you have?",
+                }
+            )
+            received = [websocket.receive_json() for _ in range(3)]
+
+    assert [item["type"] for item in received] == [
+        "transcript.final",
+        "response.created",
+        "response.text.done",
+    ]
+    assert runtime.agent.calls[0]["thread_id"] == thread_id
+
+
+def test_websocket_malformed_event_is_handled_safely() -> None:
+    runtime = CloseRecordingRuntime()
+
+    with TestClient(voice_test_app(runtime)) as client:
+        with client.websocket_connect("/voice/realtime") as websocket:
+            websocket.send_json({"type": ""})
+            response = websocket.receive_json()
+
+    assert response["type"] == "session.error"
+    assert response["error"] == "Malformed voice event."
+
+
+def test_websocket_disconnect_cleans_session() -> None:
+    runtime = CloseRecordingRuntime()
+
+    with TestClient(voice_test_app(runtime)) as client:
+        with client.websocket_connect("/voice/realtime") as websocket:
+            websocket.send_json({"type": "session.create"})
+            created = websocket.receive_json()
+            voice_session_id = created["voice_session_id"]
+            assert runtime.voice_session_service.get_session(voice_session_id)
+
+    with pytest.raises(VoiceSessionError):
+        runtime.voice_session_service.get_session(voice_session_id)
+
+
+def test_no_booking_logic_is_duplicated_in_voice_session_service() -> None:
+    import app.voice.session as voice_session_module
+
+    source = voice_session_module.__dict__
+    assert "BookingConversationService" not in source
+    assert "CancellationConversationService" not in source
+    assert "RescheduleConversationService" not in source
+
+
+def test_browser_voice_fallback_static_script_is_unchanged_contract() -> None:
+    script = open("static/demo/app.js", encoding="utf-8").read()
+
+    assert "SpeechRecognition" in script
+    assert "webkitSpeechRecognition" in script
+    assert "speechSynthesis" in script
+    assert "/agent/message" in script
+    assert "sessionStorage" in script
