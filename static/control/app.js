@@ -5,6 +5,8 @@ const KNOWLEDGE_SEARCH_ENDPOINT = "/control/api/knowledge/search";
 const HANDOFFS_ENDPOINT = "/control/api/handoffs";
 const REMINDER_SUMMARY_ENDPOINT = "/control/api/reminders/summary";
 const REMINDER_RECENT_ENDPOINT = "/control/api/reminders/recent";
+const CALENDAR_SUMMARY_ENDPOINT = "/control/api/calendar/summary";
+const CALENDAR_RECENT_ENDPOINT = "/control/api/calendar/recent";
 
 const state = {
   loading: false,
@@ -187,6 +189,46 @@ async function loadRecentReminders() {
   renderReminders(payload.reminders);
 }
 
+async function loadCalendarSummary() {
+  const payload = await fetchJson(CALENDAR_SUMMARY_ENDPOINT);
+  byId("calendar-pending").textContent = String(countFor(payload.counts, "PENDING"));
+  byId("calendar-synced").textContent = String(countFor(payload.counts, "SYNCED"));
+  byId("calendar-failed").textContent = String(countFor(payload.counts, "FAILED"));
+  byId("calendar-provider").textContent = payload.provider;
+  byId("calendar-provider-status").textContent = payload.provider_status;
+  byId("calendar-trigger").textContent = payload.trigger_command;
+}
+
+function renderCalendarSyncs(syncs) {
+  const list = byId("calendar-list");
+  if (!syncs || syncs.length === 0) {
+    list.innerHTML = '<div class="empty">No calendar sync activity yet.</div>';
+    return;
+  }
+  list.innerHTML = syncs
+    .map(function (item) {
+      return `
+        <section class="handoff-card reminder-card">
+          <h3><span class="${statusClass(item.status)}">${escapeHtml(item.status)}</span> ${escapeHtml(item.appointment_reference || "Appointment")}</h3>
+          <div class="handoff-meta">
+            <span>Operation/provider: ${escapeHtml(item.operation)} / ${escapeHtml(item.provider)}</span>
+            <span>Requested: ${escapeHtml(formatDate(item.requested_at))}</span>
+            <span>Synced: ${escapeHtml(formatDate(item.synced_at))}</span>
+            <span>Attempts: ${escapeHtml(item.attempt_count)}</span>
+            <span>External event: ${escapeHtml(item.external_event_id || "â€”")}</span>
+            ${item.last_error ? `<span>Error: ${escapeHtml(item.last_error)}</span>` : ""}
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
+async function loadRecentCalendarSyncs() {
+  const payload = await fetchJson(CALENDAR_RECENT_ENDPOINT);
+  renderCalendarSyncs(payload.syncs);
+}
+
 async function mutateHandoff(id, action) {
   await fetchJson(`${HANDOFFS_ENDPOINT}/${id}/${action}`, { method: "POST" });
   await loadHandoffs();
@@ -208,12 +250,20 @@ async function refreshAll() {
   state.loading = true;
   setStatus("loading", "Loading");
   try {
-    await Promise.all([loadKnowledgeStatus(), loadHandoffs(), loadReminderSummary(), loadRecentReminders()]);
+    await Promise.all([
+      loadKnowledgeStatus(),
+      loadHandoffs(),
+      loadReminderSummary(),
+      loadRecentReminders(),
+      loadCalendarSummary(),
+      loadRecentCalendarSyncs(),
+    ]);
     setStatus("ready", "Ready");
   } catch (error) {
     setStatus("error", "Error");
     byId("handoff-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     byId("reminder-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+    byId("calendar-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   } finally {
     state.loading = false;
   }
@@ -223,6 +273,7 @@ document.addEventListener("DOMContentLoaded", function () {
   byId("btn-refresh-knowledge").addEventListener("click", refreshAll);
   byId("btn-refresh-handoffs").addEventListener("click", refreshAll);
   byId("btn-refresh-reminders").addEventListener("click", refreshAll);
+  byId("btn-refresh-calendar").addEventListener("click", refreshAll);
   byId("btn-test-knowledge").addEventListener("click", function () {
     testKnowledge().catch(function (error) {
       setStatus("error", "Error");

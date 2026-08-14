@@ -120,6 +120,41 @@
             Loading reminder activityâ€¦
           </div>
         </article>
+
+        <article class="panel panel-calendar">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Calendar sync</p>
+              <h2>Google Calendar outbox</h2>
+            </div>
+            <button id="btn-refresh-calendar" class="ghost">Refresh</button>
+          </div>
+
+          <dl class="metrics">
+            <div>
+              <dt>Pending</dt>
+              <dd id="calendar-pending">0</dd>
+            </div>
+            <div>
+              <dt>Synced</dt>
+              <dd id="calendar-synced">0</dd>
+            </div>
+            <div>
+              <dt>Failed</dt>
+              <dd id="calendar-failed">0</dd>
+            </div>
+          </dl>
+
+          <div class="scheduler-card">
+            <span class="pill">Provider: <strong id="calendar-provider">â€”</strong></span>
+            <span class="pill">Status: <strong id="calendar-provider-status">â€”</strong></span>
+            <span class="pill">Trigger: <strong id="calendar-trigger">â€”</strong></span>
+          </div>
+
+          <div id="calendar-list" class="handoff-list" aria-live="polite">
+            Loading calendar sync activityâ€¦
+          </div>
+        </article>
       </section>
     </main>
 

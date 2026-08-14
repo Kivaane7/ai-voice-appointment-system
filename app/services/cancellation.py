@@ -20,6 +20,7 @@ from app.db.models.appointment import (
     Staff,
 )
 from app.db.models.tenancy import Organisation
+from app.services.calendar_sync import CalendarSyncService
 from app.services.reminders import ReminderService
 
 
@@ -156,10 +157,14 @@ class CancellationExecutionService:
         *,
         now_factory: Callable[[], datetime] | None = None,
         reminder_service: ReminderService | None = None,
+        calendar_sync_service: CalendarSyncService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
         self._reminder_service = reminder_service or ReminderService(
+            now_factory=self._now_factory
+        )
+        self._calendar_sync_service = calendar_sync_service or CalendarSyncService(
             now_factory=self._now_factory
         )
 
@@ -231,6 +236,7 @@ class CancellationExecutionService:
                     status="CANCELLED",
                     reason="Appointment was cancelled.",
                 )
+                self._calendar_sync_service.request_cancel(session, appointment)
                 session.commit()
             except DBAPIError:
                 session.rollback()

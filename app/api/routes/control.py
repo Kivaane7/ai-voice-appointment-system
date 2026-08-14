@@ -9,10 +9,11 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models.appointment import Appointment, AppointmentReminder
+from app.db.models.appointment import Appointment, AppointmentReminder, CalendarSync
 from app.db.models.handoff import HumanHandoff
 from app.db.models.tenancy import Organisation
 from app.db.session import get_db_session
+from app.services.calendar_sync import CalendarSyncService
 from app.services.handoff import HumanHandoffError, HumanHandoffService
 from app.services.knowledge import KnowledgeAnswer, KnowledgeService
 
@@ -94,6 +95,37 @@ class ReminderItem(BaseModel):
 
 class ReminderListResponse(BaseModel):
     reminders: list[ReminderItem]
+
+
+class CalendarSyncCount(BaseModel):
+    status: str
+    count: int
+
+
+class CalendarSyncSummaryResponse(BaseModel):
+    organisation_slug: str | None
+    provider: str
+    provider_status: str
+    trigger_command: str
+    counts: list[CalendarSyncCount]
+
+
+class CalendarSyncItem(BaseModel):
+    id: int
+    appointment_reference: str | None
+    provider: str
+    operation: str
+    status: str
+    external_event_id: str | None
+    requested_at: str
+    processed_at: str | None
+    synced_at: str | None
+    attempt_count: int
+    last_error: str | None
+
+
+class CalendarSyncListResponse(BaseModel):
+    syncs: list[CalendarSyncItem]
 
 
 def get_handoff_service(request: Request) -> HumanHandoffService:
@@ -183,6 +215,51 @@ def recent_reminders(
             _reminder_item(reminder, appointment_reference)
             for reminder, appointment_reference in rows
         ]
+    )
+
+
+@router.get("/calendar/summary", response_model=CalendarSyncSummaryResponse)
+def calendar_sync_summary(
+    request: Request,
+    session: Annotated[Session, Depends(get_db_session)],
+) -> CalendarSyncSummaryResponse:
+    organisation = _control_organisation(request, session)
+    rows = session.execute(
+        select(CalendarSync.status, func.count(CalendarSync.id))
+        .where(CalendarSync.organisation_id == organisation.id)
+        .group_by(CalendarSync.status)
+        .order_by(CalendarSync.status)
+    ).all()
+    return CalendarSyncSummaryResponse(
+        organisation_slug=organisation.slug,
+        provider="Google Calendar",
+        provider_status=(
+            "CONFIGURED"
+            if CalendarSyncService.provider_configured(request.app.state.settings)
+            else "MANUAL SETUP REQUIRED"
+        ),
+        trigger_command="python -m scripts.run_calendar_sync",
+        counts=[CalendarSyncCount(status=status, count=count) for status, count in rows],
+    )
+
+
+@router.get("/calendar/recent", response_model=CalendarSyncListResponse)
+def recent_calendar_syncs(
+    request: Request,
+    session: Annotated[Session, Depends(get_db_session)],
+    limit: int = 20,
+) -> CalendarSyncListResponse:
+    organisation = _control_organisation(request, session)
+    safe_limit = max(1, min(limit, 50))
+    rows = session.execute(
+        select(CalendarSync, Appointment.reference)
+        .outerjoin(Appointment, Appointment.id == CalendarSync.appointment_id)
+        .where(CalendarSync.organisation_id == organisation.id)
+        .order_by(CalendarSync.updated_at.desc(), CalendarSync.id.desc())
+        .limit(safe_limit)
+    ).all()
+    return CalendarSyncListResponse(
+        syncs=[_calendar_sync_item(sync, reference) for sync, reference in rows]
     )
 
 
@@ -290,4 +367,20 @@ def _reminder_item(
         sent_at=reminder.sent_at.isoformat() if reminder.sent_at else None,
         attempt_count=reminder.attempt_count,
         failure_reason=reminder.failure_reason,
+    )
+
+
+def _calendar_sync_item(sync: CalendarSync, appointment_reference: str | None) -> CalendarSyncItem:
+    return CalendarSyncItem(
+        id=sync.id,
+        appointment_reference=appointment_reference,
+        provider=sync.provider,
+        operation=sync.operation,
+        status=sync.status,
+        external_event_id=sync.external_event_id,
+        requested_at=sync.requested_at.isoformat(),
+        processed_at=sync.processed_at.isoformat() if sync.processed_at else None,
+        synced_at=sync.synced_at.isoformat() if sync.synced_at else None,
+        attempt_count=sync.attempt_count,
+        last_error=sync.last_error,
     )

@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
     smtp_use_tls: bool = True
+    google_calendar_enabled: bool = False
+    google_calendar_id: str = "primary"
+    google_calendar_credentials_file: Path | None = None
+    google_calendar_scopes: str = "https://www.googleapis.com/auth/calendar.events"
 
     model_config = SettingsConfigDict(
         env_file=".env",

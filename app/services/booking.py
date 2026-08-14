@@ -27,6 +27,7 @@ from app.db.models.appointment import (
     StaffService,
 )
 from app.db.models.tenancy import Organisation
+from app.services.calendar_sync import CalendarSyncService
 from app.services.reminders import ReminderService
 
 BookingResultStatus = Literal[
@@ -80,10 +81,14 @@ class BookingExecutionService:
         *,
         now_factory: Callable[[], datetime] | None = None,
         reminder_service: ReminderService | None = None,
+        calendar_sync_service: CalendarSyncService | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
         self._reminder_service = reminder_service or ReminderService(
+            now_factory=self._now_factory
+        )
+        self._calendar_sync_service = calendar_sync_service or CalendarSyncService(
             now_factory=self._now_factory
         )
 
@@ -136,6 +141,7 @@ class BookingExecutionService:
                     )
                 )
                 self._reminder_service.create_for_appointment(session, appointment)
+                self._calendar_sync_service.request_create(session, appointment)
                 session.commit()
             except BookingValidationError:
                 session.rollback()

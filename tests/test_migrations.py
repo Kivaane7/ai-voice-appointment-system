@@ -21,6 +21,7 @@ EXPECTED_TABLES = {
 }
 EXPECTED_TABLES.add("appointment_operations")
 EXPECTED_TABLES.add("appointment_reminders")
+EXPECTED_TABLES.add("calendar_syncs")
 
 
 def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
@@ -32,7 +33,7 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "f2a4c6d8e9b1"
+    assert scripts.get_current_head() == "a6b8c0d2e4f6"
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:
@@ -63,6 +64,9 @@ def test_initial_migration_renders_postgresql_sql() -> None:
     assert "uq_appointment_reminders_idempotency_key" in rendered_sql
     assert "valid_appointment_reminder_status" in rendered_sql
     assert "provider_message_id" in rendered_sql
+    assert "CREATE TABLE calendar_syncs" in rendered_sql
+    assert "uq_calendar_syncs_idempotency_key" in rendered_sql
+    assert "valid_calendar_sync_operation" in rendered_sql
     assert "valid_appointment_operation_status" in rendered_sql
     assert "CREATE INDEX ix_appointment_operations_organisation_id" in rendered_sql
     assert "CREATE INDEX ix_appointment_operations_appointment_id" in rendered_sql

@@ -131,7 +131,8 @@ h2 {
   margin-top: 22px;
 }
 
-.panel-automation {
+.panel-automation,
+.panel-calendar {
   grid-column: 1 / -1;
 }
 

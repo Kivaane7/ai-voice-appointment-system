@@ -17,6 +17,7 @@ from app.db.models.appointment import (
     AppointmentHold,
     AppointmentOperation,
     AppointmentReminder,
+    CalendarSync,
 )
 
 __all__ = [
@@ -27,5 +28,5 @@ __all__ = [
     "Location", "Service", "Staff", "StaffService",
     "AvailabilityRule", "BlockedPeriod", "Customer",
     "Appointment", "AppointmentStatusHistory", "AppointmentHold",
-    "AppointmentOperation", "AppointmentReminder",
+    "AppointmentOperation", "AppointmentReminder", "CalendarSync",
 ]

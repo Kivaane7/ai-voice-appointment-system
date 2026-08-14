@@ -14,6 +14,7 @@ from app.db.models import (
     AIConversation,
     Appointment,
     AppointmentReminder,
+    CalendarSync,
     Customer,
     HumanHandoff,
     KnowledgeChunk,
@@ -110,6 +111,25 @@ def _create_reminder_control_tables(db) -> None:
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
         )
         """,
+        """
+        CREATE TABLE calendar_syncs (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            appointment_id INTEGER NOT NULL,
+            provider VARCHAR(32) NOT NULL,
+            operation VARCHAR(32) NOT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+            external_event_id VARCHAR(255),
+            idempotency_key VARCHAR(180) NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT,
+            requested_at DATETIME NOT NULL,
+            processed_at DATETIME,
+            synced_at DATETIME,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
     ):
         db.execute(text(statement))
     db.commit()
@@ -130,12 +150,14 @@ def test_control_index_static_assets_are_served() -> None:
     assert "knowledge-question" in html.text
     assert "handoff-list" in html.text
     assert "Automation / notifications" in html.text
+    assert "Calendar sync" in html.text
     assert css.status_code == 200
     assert "--panel" in css.text
     assert js.status_code == 200
     assert 'const KNOWLEDGE_STATUS_ENDPOINT = "/control/api/knowledge/status";' in js.text
     assert 'const HANDOFFS_ENDPOINT = "/control/api/handoffs";' in js.text
     assert 'const REMINDER_SUMMARY_ENDPOINT = "/control/api/reminders/summary";' in js.text
+    assert 'const CALENDAR_SUMMARY_ENDPOINT = "/control/api/calendar/summary";' in js.text
 
 
 def test_control_static_assets_do_not_expose_secret_names() -> None:
@@ -327,4 +349,74 @@ def test_control_recent_reminders_returns_safe_real_data() -> None:
     body = recent.json()
     assert body["reminders"][0]["appointment_reference"] == "APT-CONTROL123"
     assert body["reminders"][0]["provider"] == "log"
+    assert "SECRET" not in recent.text
+
+
+def test_control_calendar_summary_empty_state_reports_provider_setup() -> None:
+    Session = _session_factory()
+    db = Session()
+    _create_reminder_control_tables(db)
+    _seed_org(db)
+    app = create_app(runtime_factory=lambda _: SimpleNamespace(close=lambda: None))
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_conversation_agent_service] = lambda: object()
+
+    with TestClient(app) as client:
+        response = client.get("/control/api/calendar/summary")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["provider"] == "Google Calendar"
+    assert body["provider_status"] == "MANUAL SETUP REQUIRED"
+    assert body["trigger_command"] == "python -m scripts.run_calendar_sync"
+    assert body["counts"] == []
+
+
+def test_control_recent_calendar_sync_returns_safe_real_data() -> None:
+    Session = _session_factory()
+    db = Session()
+    _create_reminder_control_tables(db)
+    organisation = _seed_org(db)
+    now = datetime.now(timezone.utc)
+    appointment = Appointment(
+        id=99,
+        organisation_id=organisation.id,
+        customer_id=1,
+        service_id=1,
+        staff_id=1,
+        reference="APT-CALENDAR123",
+        start_time=now + timedelta(days=1),
+        end_time=now + timedelta(days=1, minutes=30),
+        status="CONFIRMED",
+    )
+    db.add(appointment)
+    db.add(
+        CalendarSync(
+            organisation_id=organisation.id,
+            appointment_id=99,
+            provider="GOOGLE",
+            operation="CREATE",
+            status="FAILED",
+            external_event_id=None,
+            idempotency_key="calendar-control-99",
+            attempt_count=1,
+            last_error="safe provider failure",
+            requested_at=now,
+        )
+    )
+    db.commit()
+    app = create_app(runtime_factory=lambda _: SimpleNamespace(close=lambda: None))
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_conversation_agent_service] = lambda: object()
+
+    with TestClient(app) as client:
+        summary = client.get("/control/api/calendar/summary")
+        recent = client.get("/control/api/calendar/recent")
+
+    assert summary.status_code == 200
+    assert {"status": "FAILED", "count": 1} in summary.json()["counts"]
+    assert recent.status_code == 200
+    body = recent.json()
+    assert body["syncs"][0]["appointment_reference"] == "APT-CALENDAR123"
+    assert body["syncs"][0]["last_error"] == "safe provider failure"
     assert "SECRET" not in recent.text
