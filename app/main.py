@@ -86,6 +86,14 @@ def create_app(
             name="demo",
         )
 
+    control_static_dir = Path(__file__).resolve().parent.parent / "static" / "control"
+    if control_static_dir.exists():
+        application.mount(
+            "/control",
+            StaticFiles(directory=control_static_dir, html=True),
+            name="control",
+        )
+
     return application
 
 

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Techorin AI Receptionist · Operator Control</title>
+    <link rel="stylesheet" href="/control/style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">Operator Control</p>
+          <h1>Techorin AI Receptionist</h1>
+          <p class="subtitle">
+            A small live control surface for verified business knowledge and
+            human handoff requests.
+          </p>
+        </div>
+        <div class="status-card" aria-live="polite">
+          <span id="system-status-dot" class="status-dot status-loading"></span>
+          <div>
+            <p class="status-label">System status</p>
+            <strong id="system-status-text">Loading</strong>
+          </div>
+        </div>
+      </header>
+
+      <section class="grid">
+        <article class="panel panel-knowledge">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Receptionist knowledge</p>
+              <h2>Trusted answer test</h2>
+            </div>
+            <button id="btn-refresh-knowledge" class="ghost">Refresh</button>
+          </div>
+
+          <dl class="metrics">
+            <div>
+              <dt>Tenant</dt>
+              <dd id="knowledge-tenant">—</dd>
+            </div>
+            <div>
+              <dt>Documents</dt>
+              <dd id="knowledge-documents">0</dd>
+            </div>
+            <div>
+              <dt>Chunks</dt>
+              <dd id="knowledge-chunks">0</dd>
+            </div>
+          </dl>
+
+          <p id="knowledge-categories" class="pill-row">No categories loaded.</p>
+          <p id="knowledge-updated" class="muted">Latest update: —</p>
+
+          <label class="field">
+            <span>Ask from approved business knowledge</span>
+            <textarea id="knowledge-question" rows="3">What are your opening hours?</textarea>
+          </label>
+          <button id="btn-test-knowledge" class="primary">Test knowledge answer</button>
+
+          <div id="knowledge-result" class="result" aria-live="polite">
+            Ask a question to verify the grounded receptionist response.
+          </div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Human handoff</p>
+              <h2>Operator queue</h2>
+            </div>
+            <button id="btn-refresh-handoffs" class="ghost">Refresh</button>
+          </div>
+
+          <div id="handoff-list" class="handoff-list" aria-live="polite">
+            Loading handoff queue…
+          </div>
+        </article>
+      </section>
+    </main>
+
+    <script src="/control/app.js"></script>
+  </body>
+</html>

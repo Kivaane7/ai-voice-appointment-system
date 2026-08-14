@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.models.handoff import HumanHandoff
 from app.db.session import get_db_session
 from app.services.handoff import HumanHandoffError, HumanHandoffService
+from app.services.knowledge import KnowledgeAnswer, KnowledgeService
 
 router = APIRouter(prefix="/control/api", tags=["control"])
 
@@ -33,9 +34,69 @@ class HandoffListResponse(BaseModel):
     handoffs: list[HandoffSummary]
 
 
+class KnowledgeStatusResponse(BaseModel):
+    enabled: bool
+    document_count: int
+    chunk_count: int
+    categories: list[str]
+    latest_update: str | None
+    organisation_slug: str | None = None
+
+
+class KnowledgeSearchRequest(BaseModel):
+    question: str
+
+
+class KnowledgeSourceSummary(BaseModel):
+    document_id: int
+    title: str
+    category: str
+    source_label: str | None
+    score: float
+
+
+class KnowledgeSearchResponse(BaseModel):
+    answer: str
+    fallback: bool
+    top_score: float
+    sources: list[KnowledgeSourceSummary]
+
+
 def get_handoff_service(request: Request) -> HumanHandoffService:
     settings = request.app.state.settings
     return HumanHandoffService(organisation_slug=settings.demo_organisation_slug)
+
+
+def get_knowledge_service(request: Request) -> KnowledgeService:
+    settings = request.app.state.settings
+    return KnowledgeService(
+        organisation_slug=settings.demo_organisation_slug,
+        top_k=settings.catalog_result_limit,
+    )
+
+
+@router.get("/knowledge/status", response_model=KnowledgeStatusResponse)
+def knowledge_status(
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> KnowledgeStatusResponse:
+    return KnowledgeStatusResponse(**service.stats(session=session))
+
+
+@router.post("/knowledge/search", response_model=KnowledgeSearchResponse)
+def search_knowledge(
+    payload: KnowledgeSearchRequest,
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[KnowledgeService, Depends(get_knowledge_service)],
+) -> KnowledgeSearchResponse:
+    question = payload.question.strip()
+    if not question:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Question is required.",
+        )
+    answer = service.answer(session=session, question=question)
+    return _knowledge_search_response(answer)
 
 
 @router.get("/handoffs", response_model=HandoffListResponse)
@@ -103,4 +164,22 @@ def _handoff_summary(handoff: HumanHandoff) -> HandoffSummary:
         customer_reference=handoff.customer_reference,
         callback_requested=handoff.callback_requested,
         context_summary=handoff.context_summary,
+    )
+
+
+def _knowledge_search_response(answer: KnowledgeAnswer) -> KnowledgeSearchResponse:
+    return KnowledgeSearchResponse(
+        answer=answer.answer,
+        fallback=answer.fallback,
+        top_score=answer.top_score,
+        sources=[
+            KnowledgeSourceSummary(
+                document_id=hit.source.document_id,
+                title=hit.source.title,
+                category=hit.source.category,
+                source_label=hit.source.source_label,
+                score=hit.score,
+            )
+            for hit in answer.hits
+        ],
     )
