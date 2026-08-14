@@ -18,7 +18,9 @@ from app.db.models.appointment import (
     StaffService,
 )
 from app.db.models.tenancy import Organisation
+from app.db.models.knowledge import KnowledgeDocument
 from app.db.session import get_session_factory
+from app.services.knowledge import DEMO_KNOWLEDGE_DOCUMENTS, KnowledgeRepository
 
 
 def _next_weekday(start: date) -> date:
@@ -51,6 +53,7 @@ def seed_demo_data(
         "customers": 0,
         "appointments": 0,
         "holds": 0,
+        "knowledge_documents": 0,
     }
 
     with active_session_factory() as session:
@@ -300,6 +303,23 @@ def seed_demo_data(
             hold.start_time = hold_start
             hold.end_time = hold_start + timedelta(hours=1)
             hold.expires_at = datetime.now(timezone) + timedelta(days=2)
+
+        knowledge_repository = KnowledgeRepository()
+        before_count = session.scalar(
+            select(KnowledgeDocument)
+            .where(KnowledgeDocument.organisation_id == organisation.id)
+            .limit(1)
+        )
+        for document in DEMO_KNOWLEDGE_DOCUMENTS:
+            knowledge_repository.upsert_document(
+                session,
+                organisation_id=organisation.id,
+                document=document,
+            )
+        after_stats = knowledge_repository.stats(session, organisation.id)
+        created["knowledge_documents"] = (
+            int(after_stats["document_count"]) if before_count is None else 0
+        )
 
         session.commit()
 

@@ -1,0 +1,228 @@
+"""Tenant-scoped business knowledge retrieval and routing tests."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.db.base import Base
+from app.db.models import (
+    AIConversation,
+    AIEvent,
+    AIMessage,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    Organisation,
+    User,
+)
+from app.services.agent import ConversationAgentService
+from app.services.knowledge import (
+    DEMO_KNOWLEDGE_DOCUMENTS,
+    KnowledgeRepository,
+    KnowledgeSeedDocument,
+    KnowledgeService,
+)
+
+
+class EchoGraph:
+    """Return application responses exactly like the production graph seam."""
+
+    def __init__(self, values: dict[str, object] | None = None) -> None:
+        self.values = values or {}
+        self.calls: list[dict[str, object]] = []
+
+    def get_state(self, config: object) -> object:
+        del config
+        return SimpleNamespace(values=self.values, tasks=())
+
+    def invoke(self, input: object, config: object | None = None) -> dict[str, object]:
+        del config
+        assert isinstance(input, dict)
+        self.calls.append(input)
+        return {"response": input.get("application_response") or "model fallback"}
+
+
+def _session_factory():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(
+        engine,
+        tables=[
+            Organisation.__table__,
+            User.__table__,
+            AIConversation.__table__,
+            AIMessage.__table__,
+            AIEvent.__table__,
+            KnowledgeDocument.__table__,
+            KnowledgeChunk.__table__,
+        ],
+    )
+    return sessionmaker(bind=engine)
+
+
+def _seed(session, *, slug: str = "techorin-demo") -> Organisation:
+    organisation = Organisation(
+        id=1 if slug == "techorin-demo" else 2,
+        name=f"Demo {slug}",
+        slug=slug,
+        timezone="Asia/Colombo",
+    )
+    session.add(organisation)
+    session.flush()
+    repository = KnowledgeRepository()
+    for document in DEMO_KNOWLEDGE_DOCUMENTS:
+        repository.upsert_document(
+            session,
+            organisation_id=organisation.id,
+            document=document,
+        )
+    session.commit()
+    return organisation
+
+
+def test_opening_hours_retrieval_returns_source_metadata() -> None:
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        service = KnowledgeService(organisation_slug="techorin-demo")
+
+        answer = service.answer(session=session, question="What are your opening hours?")
+
+    assert not answer.fallback
+    assert "Monday to Friday" in answer.answer
+    assert answer.hits[0].source.category == "hours"
+    assert "Source: Demo opening hours" in answer.answer
+
+
+def test_location_service_and_cancellation_policy_retrieval() -> None:
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        service = KnowledgeService(organisation_slug="techorin-demo")
+
+        location = service.answer(session=session, question="Where are you located?")
+        initial = service.answer(
+            session=session,
+            question="What does Initial Consultation include?",
+        )
+        policy = service.answer(session=session, question="What is your cancellation policy?")
+
+    assert "Main Demo Office" in location.answer
+    assert "60 minute" in initial.answer
+    assert "cancel or reschedule as early as possible" in policy.answer
+
+
+def test_tenant_isolation_blocks_other_organisation_knowledge() -> None:
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session, slug="tenant-a")
+        other = Organisation(id=3, name="Other", slug="tenant-b", timezone="Asia/Colombo")
+        session.add(other)
+        session.flush()
+        KnowledgeRepository().upsert_document(
+            session,
+            organisation_id=other.id,
+            document=KnowledgeSeedDocument(
+                source_key="private-hours",
+                title="Other tenant hours",
+                category="hours",
+                content="Other tenant opens at midnight.",
+            ),
+        )
+        session.commit()
+
+        answer = KnowledgeService(organisation_slug="tenant-a").answer(
+            session=session,
+            question="What are your opening hours?",
+        )
+
+    assert "midnight" not in answer.answer
+    assert "Monday to Friday" in answer.answer
+
+
+def test_unknown_and_unrelated_questions_use_safe_fallback() -> None:
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        service = KnowledgeService(organisation_slug="techorin-demo")
+
+        unknown = service.answer(session=session, question="Do you validate passports?")
+
+    assert unknown.fallback
+    assert "verified business information" in unknown.answer
+    assert not service.should_answer("who is vijay")
+
+
+def test_transactional_truth_requests_are_not_routed_to_knowledge() -> None:
+    service = KnowledgeService(organisation_slug="techorin-demo")
+
+    assert not service.should_answer("What times are available tomorrow?")
+    assert not service.should_answer("Is APT-123 confirmed?")
+    assert not service.should_answer("Can you cancel my appointment?")
+    assert service.should_answer("What does Initial Consultation include?")
+
+
+def test_conversation_agent_uses_knowledge_without_model_fallback() -> None:
+    Session = _session_factory()
+    graph = EchoGraph()
+    with Session() as session:
+        _seed(session)
+        service = ConversationAgentService(
+            graph=graph,
+            provider="test",
+            model_name="deterministic",
+            knowledge_service=KnowledgeService(organisation_slug="techorin-demo"),
+        )
+
+        result = service.respond("Do you have parking?", session=session)
+
+    assert "visitor parking" in result.response
+    assert graph.calls[-1]["application_response"] == result.response
+
+
+def test_knowledge_interruption_preserves_active_booking_workflow() -> None:
+    Session = _session_factory()
+    graph = EchoGraph(
+        {
+            "booking_flow": {
+                "active": True,
+                "service_name": "Initial Consultation",
+            }
+        }
+    )
+    with Session() as session:
+        _seed(session)
+        conversation = AIConversation(id=1, thread_id="thread-a", status="active")
+        session.add(conversation)
+        session.commit()
+        service = ConversationAgentService(
+            graph=graph,
+            provider="test",
+            model_name="deterministic",
+            knowledge_service=KnowledgeService(organisation_slug="techorin-demo"),
+        )
+
+        result = service.respond(
+            "Where are you located?",
+            session=session,
+            thread_id="thread-a",
+        )
+
+    assert "Main Demo Office" in result.response
+    assert graph.calls[-1]["application_response"] == result.response
+    assert "booking_flow" not in graph.calls[-1]
+
+
+def test_knowledge_stats_report_documents_chunks_and_categories() -> None:
+    Session = _session_factory()
+    with Session() as session:
+        organisation = _seed(session)
+        stats = KnowledgeRepository().stats(session, organisation.id)
+        documents = session.scalars(select(KnowledgeDocument)).all()
+
+    assert stats["enabled"] is True
+    assert stats["document_count"] == len(DEMO_KNOWLEDGE_DOCUMENTS)
+    assert stats["chunk_count"] >= stats["document_count"]
+    assert "hours" in stats["categories"]
+    assert len(documents) == len(DEMO_KNOWLEDGE_DOCUMENTS)

@@ -17,6 +17,7 @@ from app.services.booking import BookingExecutionService
 from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation import CancellationExecutionService
 from app.services.cancellation_conversation import CancellationConversationService
+from app.services.knowledge import KnowledgeService
 from app.services.rescheduling import RescheduleExecutionService
 from app.services.rescheduling_conversation import RescheduleConversationService
 from app.voice.providers import (
@@ -91,6 +92,10 @@ def create_agent_runtime(
             ),
             cancellation_conversation=CancellationConversationService(
                 organisation_slug=settings.demo_organisation_slug,
+            ),
+            knowledge_service=KnowledgeService(
+                organisation_slug=settings.demo_organisation_slug,
+                top_k=settings.catalog_result_limit,
             ),
             reschedule_conversation=RescheduleConversationService(
                 organisation_slug=settings.demo_organisation_slug,

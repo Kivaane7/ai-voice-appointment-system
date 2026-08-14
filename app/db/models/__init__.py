@@ -1,6 +1,7 @@
 """Application-owned SQLAlchemy models."""
 
 from app.db.models.ai import AIConversation, AIEvent, AIMessage
+from app.db.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.db.models.tenancy import Organisation, User
 from app.db.models.appointment import (
     Location,
@@ -19,6 +20,7 @@ from app.db.models.appointment import (
 
 __all__ = [
     "AIConversation", "AIEvent", "AIMessage",
+    "KnowledgeChunk", "KnowledgeDocument",
     "Organisation", "User",
     "Location", "Service", "Staff", "StaffService",
     "AvailabilityRule", "BlockedPeriod", "Customer",

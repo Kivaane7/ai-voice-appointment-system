@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from langgraph.types import Command
 from sqlalchemy import select
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.agent.confirmation import (
@@ -26,6 +27,7 @@ from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.display_formatting import friendly_date, friendly_time
+from app.services.knowledge import KnowledgeService
 from app.services.rescheduling_conversation import RescheduleConversationService
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,7 @@ class ConversationAgentService:
         model_name: str,
         booking_conversation: BookingConversationService | None = None,
         cancellation_conversation: CancellationConversationService | None = None,
+        knowledge_service: KnowledgeService | None = None,
         reschedule_conversation: RescheduleConversationService | None = None,
     ) -> None:
         self._graph = graph
@@ -82,6 +85,7 @@ class ConversationAgentService:
         self._model_name = model_name
         self._booking_conversation = booking_conversation
         self._cancellation_conversation = cancellation_conversation
+        self._knowledge_service = knowledge_service
         self._reschedule_conversation = reschedule_conversation
 
     @staticmethod
@@ -93,6 +97,7 @@ class ConversationAgentService:
 
         if thread_id is None:
             conversation = AIConversation(
+                id=ConversationAgentService._sqlite_next_id(session, AIConversation),
                 thread_id=str(uuid4()),
                 status="active",
             )
@@ -313,6 +318,21 @@ class ConversationAgentService:
             "I can keep helping here with services, availability, booking, "
             "cancellation, or rescheduling."
         )
+
+    def _knowledge_response(
+        self,
+        *,
+        session: Session,
+        message: str,
+    ) -> str | None:
+        if self._knowledge_service is None:
+            return None
+        if not self._knowledge_service.should_answer(message):
+            return None
+        return self._knowledge_service.answer(
+            session=session,
+            question=message,
+        ).answer
 
     @staticmethod
     def _completed_followup_response(
@@ -564,12 +584,14 @@ class ConversationAgentService:
         }
         session.add(
             AIMessage(
+                id=self._sqlite_next_id(session, AIMessage),
                 conversation_id=conversation.id,
                 role="user",
                 content=user_message,
             )
         )
         event = AIEvent(
+            id=self._sqlite_next_id(session, AIEvent),
             conversation_id=conversation.id,
             event_type="model_call",
             node_name="respond_with_history",
@@ -774,6 +796,10 @@ class ConversationAgentService:
                     user_message,
                     snapshot_values.get("last_operation_result"),
                 )
+                knowledge_response = self._knowledge_response(
+                    session=session,
+                    message=user_message,
+                )
                 deterministic_response = (
                     self._conflicting_mutation_response(user_message)
                     or self._human_handoff_response(user_message)
@@ -787,6 +813,7 @@ class ConversationAgentService:
                         user_message,
                         snapshot_values,
                     )
+                    or knowledge_response
                     or self._out_of_scope_response(user_message)
                 )
                 graph_input: dict[str, object] = {
@@ -1041,6 +1068,7 @@ class ConversationAgentService:
 
         session.add(
             AIMessage(
+                id=self._sqlite_next_id(session, AIMessage),
                 conversation_id=conversation.id,
                 role="assistant",
                 content=response,
@@ -1062,6 +1090,7 @@ class ConversationAgentService:
                 )
                 session.add(
                     AIEvent(
+                        id=self._sqlite_next_id(session, AIEvent),
                         conversation_id=conversation.id,
                         event_type=f"tool_{result_status}"[:64],
                         node_name=tool_name,
@@ -1089,6 +1118,7 @@ class ConversationAgentService:
                 )
                 session.add(
                     AIEvent(
+                        id=self._sqlite_next_id(session, AIEvent),
                         conversation_id=conversation.id,
                         event_type=event_type,
                         node_name="booking_confirmation",
@@ -1110,6 +1140,7 @@ class ConversationAgentService:
                 )
                 session.add(
                     AIEvent(
+                        id=self._sqlite_next_id(session, AIEvent),
                         conversation_id=conversation.id,
                         event_type=event_type,
                         node_name="cancellation_confirmation",
@@ -1131,6 +1162,7 @@ class ConversationAgentService:
                 )
                 session.add(
                     AIEvent(
+                        id=self._sqlite_next_id(session, AIEvent),
                         conversation_id=conversation.id,
                         event_type=event_type,
                         node_name="reschedule_confirmation",
@@ -1153,3 +1185,11 @@ class ConversationAgentService:
             provider=self._provider,
             model=self._model_name,
         )
+
+    @staticmethod
+    def _sqlite_next_id(session: Session, model: type) -> int | None:
+        bind = session.get_bind()
+        if bind.dialect.name != "sqlite":
+            return None
+        current = session.scalar(select(func.max(model.id))) or 0
+        return int(current) + 1
