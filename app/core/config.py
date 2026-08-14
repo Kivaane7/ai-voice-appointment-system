@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     webrtc_ice_urls: str = ""
     webrtc_turn_username: str | None = None
     webrtc_turn_password: SecretStr | None = None
+    public_base_url: str | None = None
+    twilio_account_sid: str | None = None
+    twilio_auth_token: SecretStr | None = None
+    twilio_phone_number: str | None = None
+    twilio_validate_signatures: bool = True
 
     model_config = SettingsConfigDict(
         env_file=".env",

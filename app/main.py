@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes.agent import router as agent_router
 from app.api.routes.catalog import router as catalog_router
 from app.api.routes.health import router as health_router
+from app.api.routes.telephony import router as telephony_router
 from app.api.routes.voice import router as voice_router
 from app.agent.runtime import AgentRuntime, create_agent_runtime
 from app.core.config import Settings, get_settings
@@ -72,6 +73,7 @@ def create_app(
     application.include_router(agent_router)
     application.include_router(catalog_router)
     application.include_router(health_router)
+    application.include_router(telephony_router)
     application.include_router(voice_router)
 
     demo_static_dir = Path(__file__).resolve().parent.parent / "static" / "demo"
