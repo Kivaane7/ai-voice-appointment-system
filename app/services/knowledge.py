@@ -272,12 +272,30 @@ class KnowledgeService:
         )
         if not hits or hits[0].score < self._min_score:
             return self._fallback()
-        top = hits[0]
+        requested_categories = _category_hints(question)
+        grounded_hits = [
+            hit
+            for hit in hits
+            if hit.score >= self._min_score and hit.source.category in requested_categories
+        ]
+        selected_hits = self._unique_category_hits(grounded_hits)
+        if len(selected_hits) < 2:
+            selected_hits = [hits[0]]
+        if len(selected_hits) == 1:
+            top = selected_hits[0]
+            return KnowledgeAnswer(
+                answer=(
+                    f"{top.answer}\n\n"
+                    f"Source: {top.source.title} ({top.source.category})."
+                ),
+                hits=hits,
+            )
+        body = "\n\n".join(hit.answer for hit in selected_hits)
+        sources = "; ".join(
+            f"{hit.source.title} ({hit.source.category})" for hit in selected_hits
+        )
         return KnowledgeAnswer(
-            answer=(
-                f"{top.answer}\n\n"
-                f"Source: {top.source.title} ({top.source.category})."
-            ),
+            answer=f"{body}\n\nSources: {sources}.",
             hits=hits,
         )
 
@@ -308,6 +326,17 @@ class KnowledgeService:
             hits=[],
             fallback=True,
         )
+
+    @staticmethod
+    def _unique_category_hits(hits: list[KnowledgeHit]) -> list[KnowledgeHit]:
+        selected: list[KnowledgeHit] = []
+        seen: set[str] = set()
+        for hit in hits:
+            if hit.source.category in seen:
+                continue
+            selected.append(hit)
+            seen.add(hit.source.category)
+        return selected
 
 
 def chunk_texts(content: str, *, max_words: int = 80) -> list[str]:

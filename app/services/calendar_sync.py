@@ -20,6 +20,7 @@ from app.db.models.tenancy import Organisation
 logger = logging.getLogger(__name__)
 
 CALENDAR_PROVIDER_GOOGLE = "GOOGLE"
+CALENDAR_PROVIDER_LOG = "LOG"
 CALENDAR_OPERATION_CREATE = "CREATE"
 CALENDAR_OPERATION_CANCEL = "CANCEL"
 ACTIVE_CALENDAR_SYNC_STATUSES = ("PENDING", "PROCESSING", "FAILED")
@@ -59,6 +60,8 @@ class CalendarAdapter:
 
 class LogCalendarAdapter(CalendarAdapter):
     """Safe demo adapter that does not call an external calendar."""
+
+    provider = CALENDAR_PROVIDER_LOG
 
     def create_event(self, payload: CalendarEventPayload) -> CalendarSyncResult:
         logger.info("demo_calendar_create event_id=%s summary=%s", payload.event_id, payload.summary)
@@ -141,8 +144,9 @@ class CalendarSyncService:
         *,
         adapter: CalendarAdapter | None = None,
         now_factory: Callable[[], datetime] | None = None,
+        settings: Settings | None = None,
     ) -> None:
-        self._adapter = adapter or LogCalendarAdapter()
+        self._adapter = adapter or GoogleCalendarAdapter(settings=settings or get_settings())
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
 
     @staticmethod
@@ -225,6 +229,7 @@ class CalendarSyncService:
             return sync.status
 
         try:
+            self._ensure_adapter_matches_sync(sync)
             if sync.operation == CALENDAR_OPERATION_CREATE:
                 if appointment.status != "CONFIRMED":
                     sync.status = "SKIPPED"
@@ -356,3 +361,10 @@ class CalendarSyncService:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("CalendarSyncService clock must return timezone-aware datetimes.")
         return now
+
+    def _ensure_adapter_matches_sync(self, sync: CalendarSync) -> None:
+        adapter_provider = getattr(self._adapter, "provider", None)
+        if sync.provider == CALENDAR_PROVIDER_GOOGLE and adapter_provider != CALENDAR_PROVIDER_GOOGLE:
+            raise RuntimeError(
+                "Google Calendar sync requires a configured Google Calendar adapter."
+            )

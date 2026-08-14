@@ -56,17 +56,59 @@ def make_options() -> list[DisplayedSlotOption]:
     ]
 
 
-@pytest.mark.parametrize("choice", ["first", "1st", "1"])
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "first",
+        "1st",
+        "1",
+        "slot 1",
+        "slot one",
+        "book slot 1",
+        "book slot one",
+        "option 1",
+        "option one",
+        "the first one",
+    ],
+)
 def test_first_ordinal_resolves_first_option(choice: str) -> None:
     assert resolve_displayed_slot_option(choice, make_options()).ordinal == 1
 
 
-@pytest.mark.parametrize("choice", ["second", "2nd", "2"])
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "second",
+        "2nd",
+        "2",
+        "slot 2",
+        "slot two",
+        "book slot 2",
+        "book slot two",
+        "option 2",
+        "option two",
+        "the second one",
+    ],
+)
 def test_second_ordinal_resolves_second_option(choice: str) -> None:
     assert resolve_displayed_slot_option(choice, make_options()).ordinal == 2
 
 
-@pytest.mark.parametrize("choice", ["third", "3rd", "3"])
+@pytest.mark.parametrize(
+    "choice",
+    [
+        "third",
+        "3rd",
+        "3",
+        "slot 3",
+        "slot three",
+        "book slot 3",
+        "book slot three",
+        "option 3",
+        "option three",
+        "the third one",
+    ],
+)
 def test_third_ordinal_resolves_third_option(choice: str) -> None:
     assert resolve_displayed_slot_option(choice, make_options()).ordinal == 3
 

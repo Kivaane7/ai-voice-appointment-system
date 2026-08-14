@@ -116,6 +116,24 @@ def test_location_service_and_cancellation_policy_retrieval() -> None:
     assert "cancel or reschedule as early as possible" in policy.answer
 
 
+def test_compound_location_and_parking_question_returns_both_grounded_facts() -> None:
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        service = KnowledgeService(organisation_slug="techorin-demo")
+
+        answer = service.answer(
+            session=session,
+            question="i wanna know about the location and wonder if you got parking facility",
+        )
+
+    assert not answer.fallback
+    assert "Main Demo Office" in answer.answer
+    assert "visitor parking" in answer.answer
+    assert "Demo location" in answer.answer
+    assert "Demo parking guidance" in answer.answer
+
+
 def test_tenant_isolation_blocks_other_organisation_knowledge() -> None:
     Session = _session_factory()
     with Session() as session:

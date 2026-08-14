@@ -130,6 +130,44 @@ def test_provider_failure_does_not_rollback_confirmed_appointment_and_retry_succ
     assert len(successful.created) == 1
 
 
+def test_google_sync_without_config_cannot_mark_synced_or_fake_event_id(reminder_database) -> None:
+    _, factory, ids, _ = reminder_database
+    appointment = create_confirmed_appointment(factory, ids)
+
+    with factory.begin() as session:
+        sync = CalendarSyncService(now_factory=lambda: FIXED_NOW).request_create(
+            session,
+            session.get(Appointment, appointment.id),
+        )
+        outcome = CalendarSyncService(
+            now_factory=lambda: FIXED_NOW,
+            settings=Settings(google_calendar_enabled=False),
+        ).process(session, sync)
+
+    assert outcome == "FAILED"
+    with factory() as session:
+        appointment_row = session.get(Appointment, appointment.id)
+        failed = session.get(CalendarSync, sync.id)
+
+    assert appointment_row.status == "CONFIRMED"
+    assert failed.provider == "GOOGLE"
+    assert failed.status == "FAILED"
+    assert failed.external_event_id is None
+    assert failed.attempt_count == 1
+    assert "Google Calendar is not enabled" in failed.last_error
+
+    adapter = FakeCalendarAdapter()
+    with factory.begin() as session:
+        retryable = session.get(CalendarSync, sync.id)
+        retry_outcome = CalendarSyncService(
+            adapter=adapter,
+            now_factory=lambda: FIXED_NOW + timedelta(minutes=1),
+        ).process(session, retryable)
+
+    assert retry_outcome == "SYNCED"
+    assert len(adapter.created) == 1
+
+
 def test_retry_does_not_duplicate_synced_event(reminder_database) -> None:
     _, factory, ids, _ = reminder_database
     appointment = create_confirmed_appointment(factory, ids)

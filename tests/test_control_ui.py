@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -420,3 +421,13 @@ def test_control_recent_calendar_sync_returns_safe_real_data() -> None:
     assert body["syncs"][0]["appointment_reference"] == "APT-CALENDAR123"
     assert body["syncs"][0]["last_error"] == "safe provider failure"
     assert "SECRET" not in recent.text
+
+
+def test_control_dashboard_js_uses_clean_placeholders_and_hides_resolved_actions() -> None:
+    js = Path("static/control/app.js").read_text(encoding="utf-8")
+
+    assert "Ã" not in js
+    assert "â" not in js
+    assert "\\u2014" in js
+    assert 'item.status === "RESOLVED"' in js
+    assert "Resolved \\u2014 no further actions." in js

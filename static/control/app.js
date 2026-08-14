@@ -46,7 +46,7 @@ async function fetchJson(url, options) {
 
 function formatDate(value) {
   if (!value) {
-    return "—";
+    return "\u2014";
   }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
@@ -70,7 +70,7 @@ function renderCategories(categories) {
 
 async function loadKnowledgeStatus() {
   const status = await fetchJson(KNOWLEDGE_STATUS_ENDPOINT);
-  byId("knowledge-tenant").textContent = status.organisation_slug || "—";
+  byId("knowledge-tenant").textContent = status.organisation_slug || "\u2014";
   byId("knowledge-documents").textContent = String(status.document_count);
   byId("knowledge-chunks").textContent = String(status.chunk_count);
   byId("knowledge-updated").textContent = `Latest update: ${formatDate(status.latest_update)}`;
@@ -85,7 +85,7 @@ async function testKnowledge() {
     result.textContent = "Please enter a business-knowledge question.";
     return;
   }
-  result.textContent = "Checking approved knowledge…";
+  result.textContent = "Checking approved knowledge\u2026";
   const answer = await fetchJson(KNOWLEDGE_SEARCH_ENDPOINT, {
     method: "POST",
     body: JSON.stringify({ question }),
@@ -93,7 +93,7 @@ async function testKnowledge() {
   const sourceText = answer.sources.length
     ? answer.sources
         .map(function (source) {
-          return `• ${source.title} (${source.category}) · score ${source.score}`;
+          return `\u2022 ${source.title} (${source.category}) \u00b7 score ${source.score}`;
         })
         .join("\n")
     : "No trusted source matched.";
@@ -110,19 +110,22 @@ function renderHandoffs(handoffs) {
     .map(function (item) {
       const disabledAck = item.status !== "REQUESTED" ? "disabled" : "";
       const disabledResolve = item.status === "RESOLVED" ? "disabled" : "";
+      const actions = item.status === "RESOLVED"
+        ? '<div class="actions"><span class="empty">Resolved \u2014 no further actions.</span></div>'
+        : `<div class="actions">
+            <button class="ghost" data-action="acknowledge" ${disabledAck}>Acknowledge</button>
+            <button class="primary" data-action="resolve" ${disabledResolve}>Resolve</button>
+          </div>`;
       return `
         <section class="handoff-card" data-handoff-id="${item.id}">
-          <h3>${escapeHtml(item.status)} · ${escapeHtml(item.reason)}</h3>
+          <h3>${escapeHtml(item.status)} \u00b7 ${escapeHtml(item.reason)}</h3>
           <div class="handoff-meta">
             <span>Thread: ${escapeHtml(item.thread_id)}</span>
             <span>Channel: ${escapeHtml(item.channel)}</span>
             <span>Requested: ${escapeHtml(formatDate(item.requested_at))}</span>
             <span>Context: ${escapeHtml(item.context_summary || "No customer context captured.")}</span>
           </div>
-          <div class="actions">
-            <button class="ghost" data-action="acknowledge" ${disabledAck}>Acknowledge</button>
-            <button class="primary" data-action="resolve" ${disabledResolve}>Resolve</button>
-          </div>
+          ${actions}
         </section>
       `;
     })
@@ -165,7 +168,7 @@ function renderReminders(reminders) {
   list.innerHTML = reminders
     .map(function (item) {
       const provider = item.provider || "pending";
-      const providerId = item.provider_message_id || "â€”";
+      const providerId = item.provider_message_id || "\u2014";
       return `
         <section class="handoff-card reminder-card">
           <h3><span class="${statusClass(item.status)}">${escapeHtml(item.status)}</span> ${escapeHtml(item.appointment_reference || "Appointment")}</h3>
@@ -215,7 +218,7 @@ function renderCalendarSyncs(syncs) {
             <span>Requested: ${escapeHtml(formatDate(item.requested_at))}</span>
             <span>Synced: ${escapeHtml(formatDate(item.synced_at))}</span>
             <span>Attempts: ${escapeHtml(item.attempt_count)}</span>
-            <span>External event: ${escapeHtml(item.external_event_id || "â€”")}</span>
+            <span>External event: ${escapeHtml(item.external_event_id || "\u2014")}</span>
             ${item.last_error ? `<span>Error: ${escapeHtml(item.last_error)}</span>` : ""}
           </div>
         </section>

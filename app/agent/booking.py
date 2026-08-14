@@ -641,6 +641,40 @@ _ORDINALS: dict[str, int] = {
 }
 
 
+def _slot_selection_phrase_ordinals(normalized: str) -> set[int]:
+    """Return ordinals from natural slot/option selection phrases only."""
+
+    ordinal_words = {
+        1: ("first", "1st"),
+        2: ("second", "2nd"),
+        3: ("third", "3rd"),
+    }
+    cardinals = {
+        1: ("one", "1"),
+        2: ("two", "2"),
+        3: ("three", "3"),
+    }
+    ordinals: set[int] = set()
+    for ordinal, variants in ordinal_words.items():
+        ordinal_pattern = "|".join(re.escape(variant) for variant in variants)
+        if re.fullmatch(
+            rf"\b(?:book|select|choose|pick)?\s*(?:the\s+)?"
+            rf"(?:slot|option)?\s*(?:{ordinal_pattern})"
+            rf"(?:\s+(?:slot|option|one))?\b",
+            normalized,
+        ):
+            ordinals.add(ordinal)
+    for ordinal, variants in cardinals.items():
+        cardinal_pattern = "|".join(re.escape(variant) for variant in variants)
+        if re.fullmatch(
+            rf"\b(?:book|select|choose|pick)?\s*(?:the\s+)?"
+            rf"(?:slot|option)\s+(?:{cardinal_pattern})\b",
+            normalized,
+        ):
+            ordinals.add(ordinal)
+    return ordinals
+
+
 def resolve_displayed_slot_option(
     customer_choice: str,
     displayed_options: list[DisplayedSlotOption],
@@ -673,6 +707,7 @@ def resolve_displayed_slot_option(
         for token, token_ordinal in _ORDINALS.items()
         if re.search(rf"\b{re.escape(token)}\b", normalized)
     }
+    explicit_ordinals.update(_slot_selection_phrase_ordinals(normalized))
     if available_one_requested:
         if len(displayed_options) != 1:
             raise SlotSelectionError("The available slot selection is ambiguous.")
