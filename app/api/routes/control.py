@@ -6,9 +6,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.db.models.appointment import Appointment, AppointmentReminder
 from app.db.models.handoff import HumanHandoff
+from app.db.models.tenancy import Organisation
 from app.db.session import get_db_session
 from app.services.handoff import HumanHandoffError, HumanHandoffService
 from app.services.knowledge import KnowledgeAnswer, KnowledgeService
@@ -62,6 +65,37 @@ class KnowledgeSearchResponse(BaseModel):
     sources: list[KnowledgeSourceSummary]
 
 
+class ReminderStatusCount(BaseModel):
+    status: str
+    count: int
+
+
+class ReminderSummaryResponse(BaseModel):
+    organisation_slug: str | None
+    scheduler_integration: str
+    trigger_command: str
+    counts: list[ReminderStatusCount]
+
+
+class ReminderItem(BaseModel):
+    id: int
+    appointment_reference: str | None
+    reminder_type: str
+    channel: str
+    provider: str | None
+    provider_message_id: str | None
+    status: str
+    scheduled_for: str
+    processed_at: str | None
+    sent_at: str | None
+    attempt_count: int
+    failure_reason: str | None
+
+
+class ReminderListResponse(BaseModel):
+    reminders: list[ReminderItem]
+
+
 def get_handoff_service(request: Request) -> HumanHandoffService:
     settings = request.app.state.settings
     return HumanHandoffService(organisation_slug=settings.demo_organisation_slug)
@@ -106,6 +140,49 @@ def list_handoffs(
 ) -> HandoffListResponse:
     return HandoffListResponse(
         handoffs=[_handoff_summary(item) for item in service.list_handoffs(session=session)]
+    )
+
+
+@router.get("/reminders/summary", response_model=ReminderSummaryResponse)
+def reminder_summary(
+    request: Request,
+    session: Annotated[Session, Depends(get_db_session)],
+) -> ReminderSummaryResponse:
+    organisation = _control_organisation(request, session)
+    rows = session.execute(
+        select(AppointmentReminder.status, func.count(AppointmentReminder.id))
+        .where(AppointmentReminder.organisation_id == organisation.id)
+        .group_by(AppointmentReminder.status)
+        .order_by(AppointmentReminder.status)
+    ).all()
+    return ReminderSummaryResponse(
+        organisation_slug=organisation.slug,
+        scheduler_integration="cron-compatible",
+        trigger_command="python -m scripts.scheduled_reminder_trigger",
+        counts=[ReminderStatusCount(status=status, count=count) for status, count in rows],
+    )
+
+
+@router.get("/reminders/recent", response_model=ReminderListResponse)
+def recent_reminders(
+    request: Request,
+    session: Annotated[Session, Depends(get_db_session)],
+    limit: int = 20,
+) -> ReminderListResponse:
+    organisation = _control_organisation(request, session)
+    safe_limit = max(1, min(limit, 50))
+    rows = session.execute(
+        select(AppointmentReminder, Appointment.reference)
+        .outerjoin(Appointment, Appointment.id == AppointmentReminder.appointment_id)
+        .where(AppointmentReminder.organisation_id == organisation.id)
+        .order_by(AppointmentReminder.updated_at.desc(), AppointmentReminder.id.desc())
+        .limit(safe_limit)
+    ).all()
+    return ReminderListResponse(
+        reminders=[
+            _reminder_item(reminder, appointment_reference)
+            for reminder, appointment_reference in rows
+        ]
     )
 
 
@@ -182,4 +259,35 @@ def _knowledge_search_response(answer: KnowledgeAnswer) -> KnowledgeSearchRespon
             )
             for hit in answer.hits
         ],
+    )
+
+
+def _control_organisation(request: Request, session: Session) -> Organisation:
+    slug = request.app.state.settings.demo_organisation_slug
+    organisation = session.scalar(select(Organisation).where(Organisation.slug == slug))
+    if organisation is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Demo organisation is not configured.",
+        )
+    return organisation
+
+
+def _reminder_item(
+    reminder: AppointmentReminder,
+    appointment_reference: str | None,
+) -> ReminderItem:
+    return ReminderItem(
+        id=reminder.id,
+        appointment_reference=appointment_reference,
+        reminder_type=reminder.reminder_type,
+        channel=reminder.channel,
+        provider=reminder.provider,
+        provider_message_id=reminder.provider_message_id,
+        status=reminder.status,
+        scheduled_for=reminder.scheduled_for.isoformat(),
+        processed_at=reminder.processed_at.isoformat() if reminder.processed_at else None,
+        sent_at=reminder.sent_at.isoformat() if reminder.sent_at else None,
+        attempt_count=reminder.attempt_count,
+        failure_reason=reminder.failure_reason,
     )

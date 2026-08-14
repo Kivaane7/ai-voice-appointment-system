@@ -34,6 +34,11 @@ APPOINTMENT_STATUSES = (
     "RESCHEDULED",
 )
 BLOCKING_APPOINTMENT_STATUSES = ("PENDING", "CONFIRMED")
+REMINDER_CHANNELS = (
+    "LOG",
+    "SMS",
+    "EMAIL",
+)
 REMINDER_STATUSES = (
     "PENDING",
     "PROCESSING",
@@ -361,7 +366,7 @@ class AppointmentReminder(Base):
             name="valid_appointment_reminder_type",
         ),
         CheckConstraint(
-            "channel IN ('LOG')",
+            "channel IN ('LOG', 'SMS', 'EMAIL')",
             name="valid_appointment_reminder_channel",
         ),
         CheckConstraint(
@@ -391,6 +396,8 @@ class AppointmentReminder(Base):
     )
     reminder_type: Mapped[str] = mapped_column(String(64), nullable=False)
     channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(64))
+    provider_message_id: Mapped[str | None] = mapped_column(String(255))
     scheduled_for: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     status: Mapped[str] = mapped_column(
         String(32),

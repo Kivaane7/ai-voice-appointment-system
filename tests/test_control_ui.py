@@ -2,18 +2,117 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from app.api.routes.agent import get_conversation_agent_service
 from app.api.routes.control import get_handoff_service, get_knowledge_service
-from app.db.models import AIConversation, HumanHandoff, KnowledgeChunk, KnowledgeDocument, Organisation, User
+from app.db.models import (
+    AIConversation,
+    Appointment,
+    AppointmentReminder,
+    Customer,
+    HumanHandoff,
+    KnowledgeChunk,
+    KnowledgeDocument,
+    Location,
+    Organisation,
+    Service,
+    Staff,
+    User,
+)
 from app.db.session import get_db_session
 from app.main import create_app
 from app.services.handoff import HumanHandoffService
 from app.services.knowledge import KnowledgeRepository, KnowledgeSeedDocument, KnowledgeService
 from tests.test_handoff import _seed_org, _session_factory
+
+
+def _create_reminder_control_tables(db) -> None:
+    for statement in (
+        """
+        CREATE TABLE locations (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            name VARCHAR(255) NOT NULL,
+            address TEXT,
+            timezone VARCHAR(64) NOT NULL,
+            is_active BOOLEAN NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE services (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            name VARCHAR(255) NOT NULL,
+            description TEXT,
+            duration_minutes INTEGER NOT NULL,
+            price FLOAT,
+            is_active BOOLEAN NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE staff (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            user_id INTEGER,
+            name VARCHAR(255) NOT NULL,
+            is_active BOOLEAN NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE customers (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            name VARCHAR(255) NOT NULL,
+            phone VARCHAR(32) NOT NULL,
+            email VARCHAR(255)
+        )
+        """,
+        """
+        CREATE TABLE appointments (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            customer_id INTEGER NOT NULL,
+            service_id INTEGER NOT NULL,
+            staff_id INTEGER NOT NULL,
+            location_id INTEGER,
+            reference VARCHAR(32) NOT NULL,
+            booking_idempotency_key VARCHAR(64),
+            start_time DATETIME NOT NULL,
+            end_time DATETIME NOT NULL,
+            status VARCHAR(32) NOT NULL,
+            notes TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE appointment_reminders (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            appointment_id INTEGER NOT NULL,
+            reminder_type VARCHAR(64) NOT NULL,
+            channel VARCHAR(32) NOT NULL,
+            provider VARCHAR(64),
+            provider_message_id VARCHAR(255),
+            scheduled_for DATETIME NOT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+            idempotency_key VARCHAR(160) NOT NULL,
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            processed_at DATETIME,
+            sent_at DATETIME,
+            failure_reason TEXT,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
+    ):
+        db.execute(text(statement))
+    db.commit()
 
 
 def test_control_index_static_assets_are_served() -> None:
@@ -30,11 +129,13 @@ def test_control_index_static_assets_are_served() -> None:
     assert "Operator Control" in html.text
     assert "knowledge-question" in html.text
     assert "handoff-list" in html.text
+    assert "Automation / notifications" in html.text
     assert css.status_code == 200
     assert "--panel" in css.text
     assert js.status_code == 200
     assert 'const KNOWLEDGE_STATUS_ENDPOINT = "/control/api/knowledge/status";' in js.text
     assert 'const HANDOFFS_ENDPOINT = "/control/api/handoffs";' in js.text
+    assert 'const REMINDER_SUMMARY_ENDPOINT = "/control/api/reminders/summary";' in js.text
 
 
 def test_control_static_assets_do_not_expose_secret_names() -> None:
@@ -114,6 +215,7 @@ def test_control_knowledge_search_rejects_empty_question() -> None:
 def test_control_handoff_api_empty_queue_is_truthful() -> None:
     Session = _session_factory()
     db = Session()
+    _create_reminder_control_tables(db)
     _seed_org(db)
     service = HumanHandoffService(organisation_slug="techorin-demo")
     app = create_app(runtime_factory=lambda _: SimpleNamespace(close=lambda: None))
@@ -126,3 +228,103 @@ def test_control_handoff_api_empty_queue_is_truthful() -> None:
 
     assert response.status_code == 200
     assert response.json() == {"handoffs": []}
+
+
+def test_control_reminder_summary_empty_state_is_truthful() -> None:
+    Session = _session_factory()
+    db = Session()
+    _create_reminder_control_tables(db)
+    _seed_org(db)
+    app = create_app(runtime_factory=lambda _: SimpleNamespace(close=lambda: None))
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_conversation_agent_service] = lambda: object()
+
+    with TestClient(app) as client:
+        response = client.get("/control/api/reminders/summary")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "organisation_slug": "techorin-demo",
+        "scheduler_integration": "cron-compatible",
+        "trigger_command": "python -m scripts.scheduled_reminder_trigger",
+        "counts": [],
+    }
+
+
+def test_control_recent_reminders_returns_safe_real_data() -> None:
+    Session = _session_factory()
+    db = Session()
+    _create_reminder_control_tables(db)
+    organisation = _seed_org(db)
+    now = datetime.now(timezone.utc)
+    location = Location(
+        organisation_id=organisation.id,
+        name="Control Reminder Office",
+        timezone="UTC",
+        is_active=True,
+    )
+    service = Service(
+        organisation_id=organisation.id,
+        name="Control Reminder Service",
+        duration_minutes=30,
+        is_active=True,
+    )
+    staff = Staff(
+        organisation_id=organisation.id,
+        name="Control Staff",
+        is_active=True,
+    )
+    db.add_all([location, service, staff])
+    db.flush()
+    customer = Customer(
+        organisation_id=organisation.id,
+        name="Control Customer",
+        phone="+94770000003",
+        email="customer@example.com",
+    )
+    db.add(customer)
+    db.flush()
+    appointment = Appointment(
+        organisation_id=organisation.id,
+        customer_id=customer.id,
+        service_id=service.id,
+        staff_id=staff.id,
+        location_id=location.id,
+        reference="APT-CONTROL123",
+        start_time=now + timedelta(days=1),
+        end_time=now + timedelta(days=1, minutes=30),
+        status="CONFIRMED",
+    )
+    db.add(appointment)
+    db.flush()
+    db.add(
+        AppointmentReminder(
+            organisation_id=organisation.id,
+            appointment_id=appointment.id,
+            reminder_type="APPOINTMENT_START",
+            channel="LOG",
+            provider="log",
+            provider_message_id="log-control",
+            scheduled_for=now,
+            status="SENT",
+            idempotency_key=f"control-{appointment.id}",
+            attempt_count=1,
+            sent_at=now,
+        )
+    )
+    db.commit()
+    app = create_app(runtime_factory=lambda _: SimpleNamespace(close=lambda: None))
+    app.dependency_overrides[get_db_session] = lambda: db
+    app.dependency_overrides[get_conversation_agent_service] = lambda: object()
+
+    with TestClient(app) as client:
+        summary = client.get("/control/api/reminders/summary")
+        recent = client.get("/control/api/reminders/recent")
+
+    assert summary.status_code == 200
+    assert {"status": "SENT", "count": 1} in summary.json()["counts"]
+    assert recent.status_code == 200
+    body = recent.json()
+    assert body["reminders"][0]["appointment_reference"] == "APT-CONTROL123"
+    assert body["reminders"][0]["provider"] == "log"
+    assert "SECRET" not in recent.text

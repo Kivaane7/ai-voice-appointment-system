@@ -14,7 +14,7 @@
           <h1>Techorin AI Receptionist</h1>
           <p class="subtitle">
             A small live control surface for verified business knowledge and
-            human handoff requests.
+            human handoff requests, reminders, and notification automation.
           </p>
         </div>
         <div class="status-card" aria-live="polite">
@@ -76,6 +76,48 @@
 
           <div id="handoff-list" class="handoff-list" aria-live="polite">
             Loading handoff queue…
+          </div>
+        </article>
+
+        <article class="panel panel-automation">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Automation / notifications</p>
+              <h2>Reminder delivery status</h2>
+            </div>
+            <button id="btn-refresh-reminders" class="ghost">Refresh</button>
+          </div>
+
+          <dl class="metrics metrics-reminders">
+            <div>
+              <dt>Pending</dt>
+              <dd id="reminders-pending">0</dd>
+            </div>
+            <div>
+              <dt>Sent</dt>
+              <dd id="reminders-sent">0</dd>
+            </div>
+            <div>
+              <dt>Failed</dt>
+              <dd id="reminders-failed">0</dd>
+            </div>
+            <div>
+              <dt>Skipped</dt>
+              <dd id="reminders-skipped">0</dd>
+            </div>
+            <div>
+              <dt>Cancelled</dt>
+              <dd id="reminders-cancelled">0</dd>
+            </div>
+          </dl>
+
+          <div class="scheduler-card">
+            <span class="pill">Scheduler integration: <strong id="scheduler-mode">â€”</strong></span>
+            <span class="pill">Trigger command: <strong id="scheduler-command">â€”</strong></span>
+          </div>
+
+          <div id="reminder-list" class="handoff-list" aria-live="polite">
+            Loading reminder activityâ€¦
           </div>
         </article>
       </section>

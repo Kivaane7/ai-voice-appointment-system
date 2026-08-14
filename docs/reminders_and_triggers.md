@@ -1,8 +1,9 @@
 # Reminders and Triggers
 
 Date: 2026-08-12
+Updated: 2026-08-14
 
-This checkpoint adds a durable reminder workflow for confirmed appointments. It does not send real SMS, email, WhatsApp, phone calls, or browser notifications yet. Delivery is intentionally limited to a safe log/demo adapter.
+This checkpoint adds a durable reminder workflow for confirmed appointments and extends it with a provider-neutral notification delivery boundary. The default remains the safe log/demo adapter, so local development and automated tests do not send real SMS, email, WhatsApp, phone calls, or browser notifications.
 
 ## Architecture
 
@@ -16,7 +17,10 @@ flowchart TD
     Manual["Manual trigger script"] --> ReminderService
     Scheduled["Cron-compatible scheduled script"] --> ReminderService
     ReminderService --> Revalidate["Final DB revalidation"]
-    Revalidate --> Adapter["LogReminderDeliveryAdapter"]
+    Revalidate --> Adapter["Notification delivery adapter"]
+    Adapter --> Log["Log/demo"]
+    Adapter --> Sms["Twilio SMS boundary"]
+    Adapter --> Email["SMTP email boundary"]
     Adapter --> Sent["SENT / FAILED / SKIPPED / CANCELLED state"]
 ```
 
@@ -28,6 +32,8 @@ flowchart TD
 - `appointment_id`
 - `reminder_type`
 - `channel`
+- `provider`
+- `provider_message_id`
 - `scheduled_for`
 - `status`
 - `idempotency_key`
@@ -67,17 +73,24 @@ Default lead time:
 REMINDER_LEAD_TIME_HOURS=24
 ```
 
-## Delivery adapter
+## Delivery adapters
 
-`ReminderDeliveryAdapter` is the boundary for future real notification providers.
+`ReminderDeliveryAdapter` is the reminder boundary. It delegates to provider-neutral notification adapters and persists provider metadata only after successful delivery.
 
-Current implementation:
+Current supported boundaries:
 
 ```text
-LogReminderDeliveryAdapter
+NotificationDeliveryAdapter
+├── LogNotificationDeliveryAdapter
+├── TwilioSmsNotificationAdapter
+└── SmtpEmailNotificationAdapter
 ```
 
-It only logs a demo delivery event. It does not send real customer messages.
+The log adapter records safe demo delivery metadata and does not contact external services.
+
+The Twilio SMS and SMTP email adapters are optional and mockable. Normal startup
+does not require credentials, and automated tests inject fake providers instead
+of sending real customer messages.
 
 ## Booking integration
 
@@ -129,6 +142,16 @@ Cron-compatible scheduled trigger:
 Both scripts delegate to the same `ReminderService.run_due(...)` method.
 
 No FastAPI startup loop, Windows scheduler installation, Redis, Celery, or deployment automation is added in this checkpoint.
+
+Example deployment scheduling:
+
+```text
+*/5 * * * * cd /app && .venv/bin/python -m scripts.scheduled_reminder_trigger
+```
+
+On Windows, the same command can be configured in Task Scheduler. The
+application does not invent or expose a next scheduler run time unless the
+deployment scheduler provides one.
 
 ## Idempotency
 
@@ -184,6 +207,35 @@ Use the test/demo database only. Do not destructively change normal development 
 10. Reschedule a future appointment.
 11. Verify the source reminder is `CANCELLED` and the replacement appointment has a new `PENDING` reminder.
 
-## Future adapters
+## Provider setup required for real delivery
 
-Future real adapters can implement `ReminderDeliveryAdapter` for SMS, email, WhatsApp, or phone reminder delivery. Those integrations are intentionally out of scope for this checkpoint.
+Real delivery is intentionally not enabled by default.
+
+For Twilio SMS, configure:
+
+- `TWILIO_ACCOUNT_SID`
+- `TWILIO_AUTH_TOKEN`
+- `TWILIO_PHONE_NUMBER`
+
+For SMTP email, configure:
+
+- `NOTIFICATION_FROM_EMAIL`
+- `SMTP_HOST`
+- `SMTP_PORT`
+- `SMTP_USERNAME` and `SMTP_PASSWORD` if the server requires authentication
+- `SMTP_USE_TLS`
+
+Do not store secrets in Git.
+
+## Operator control UI
+
+`/control/` now includes an Automation / Notifications section backed by real
+reminder rows for the configured demo tenant. It shows:
+
+- status counts;
+- recent reminder activity;
+- channel and provider;
+- safe appointment reference;
+- scheduled and sent time;
+- attempt count;
+- failure reason when present.

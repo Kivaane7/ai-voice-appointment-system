@@ -37,6 +37,12 @@ from app.db.models.appointment import (
 from app.db.models.tenancy import Organisation
 from app.services.booking import BookingExecutionService
 from app.services.cancellation import CancellationExecutionService
+from app.services.notifications import (
+    LogNotificationDeliveryAdapter,
+    NotificationPayload,
+    SmtpEmailNotificationAdapter,
+    TwilioSmsNotificationAdapter,
+)
 from app.services.reminders import ReminderDelivery, ReminderDeliveryAdapter, ReminderService
 from app.services.rescheduling import RescheduleExecutionService
 from scripts import run_due_reminders, scheduled_reminder_trigger
@@ -47,14 +53,116 @@ APPOINTMENT_START = datetime(2026, 8, 12, 9, 0, tzinfo=timezone.utc)
 
 
 class RecordingAdapter(ReminderDeliveryAdapter):
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, provider: str = "recording") -> None:
         self.fail = fail
+        self.provider = provider
         self.deliveries: list[ReminderDelivery] = []
 
-    def deliver(self, delivery: ReminderDelivery) -> None:
+    def deliver(self, delivery: ReminderDelivery):
         self.deliveries.append(delivery)
         if self.fail:
             raise RuntimeError("demo adapter failure")
+        return type(
+            "Result",
+            (),
+            {
+                "provider": self.provider,
+                "provider_message_id": f"{self.provider}-{delivery.reminder_id}",
+            },
+        )()
+
+
+def notification_payload(*, channel: str = "LOG") -> NotificationPayload:
+    return NotificationPayload(
+        notification_id=123,
+        organisation_id=1,
+        appointment_id=2,
+        appointment_reference="APT-12345",
+        channel=channel,
+        notification_type="APPOINTMENT_START",
+        subject="Appointment reminder",
+        body="Reminder body",
+        recipient_phone="+94770000001",
+        recipient_email="customer@example.com",
+    )
+
+
+def test_log_notification_adapter_returns_safe_demo_metadata() -> None:
+    result = LogNotificationDeliveryAdapter().deliver(notification_payload())
+
+    assert result.provider == "log"
+    assert result.provider_message_id == "log-123"
+
+
+def test_twilio_sms_adapter_uses_mocked_provider_without_real_network() -> None:
+    class FakeMessages:
+        def __init__(self) -> None:
+            self.calls = []
+
+        def create(self, **kwargs):
+            self.calls.append(kwargs)
+            return type("Message", (), {"sid": "SM123"})()
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.messages = FakeMessages()
+
+    client = FakeClient()
+    adapter = TwilioSmsNotificationAdapter(
+        settings=Settings(twilio_phone_number="+15551234567"),
+        client=client,
+    )
+
+    result = adapter.deliver(notification_payload(channel="SMS"))
+
+    assert result.provider == "twilio"
+    assert result.provider_message_id == "SM123"
+    assert client.messages.calls == [
+        {
+            "body": "Reminder body",
+            "from_": "+15551234567",
+            "to": "+94770000001",
+        }
+    ]
+
+
+def test_email_adapter_uses_mocked_smtp_without_real_network() -> None:
+    sent_messages = []
+
+    class FakeSmtp:
+        def __init__(self, host, port) -> None:
+            self.host = host
+            self.port = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def starttls(self) -> None:
+            pass
+
+        def login(self, username, password) -> None:
+            pass
+
+        def send_message(self, message):
+            sent_messages.append(message)
+            return {}
+
+    adapter = SmtpEmailNotificationAdapter(
+        settings=Settings(
+            notification_from_email="noreply@example.com",
+            smtp_host="smtp.example.com",
+        ),
+        smtp_factory=FakeSmtp,
+    )
+
+    result = adapter.deliver(notification_payload(channel="EMAIL"))
+
+    assert result.provider == "smtp"
+    assert result.provider_message_id == "smtp-123"
+    assert sent_messages[0]["To"] == "customer@example.com"
 
 
 def require_test_database_url() -> str:
@@ -265,6 +373,8 @@ def test_due_processing_is_idempotent_and_revalidates_appointment(reminder_datab
     assert reminder.status == "SENT"
     assert reminder.attempt_count == 1
     assert reminder.sent_at == due_time
+    assert reminder.provider == "recording"
+    assert reminder.provider_message_id == f"recording-{reminder.id}"
 
 
 def test_delivery_failure_persists_failed_state(reminder_database) -> None:

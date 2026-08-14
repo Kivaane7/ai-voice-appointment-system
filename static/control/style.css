@@ -131,6 +131,10 @@ h2 {
   margin-top: 22px;
 }
 
+.panel-automation {
+  grid-column: 1 / -1;
+}
+
 .panel {
   min-height: 520px;
   padding: 24px;
@@ -151,6 +155,10 @@ h2 {
   grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin: 0 0 16px;
+}
+
+.metrics-reminders {
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .metrics div {
@@ -184,6 +192,47 @@ dd {
   background: rgba(125, 211, 252, 0.12);
   color: #bae6fd;
   border: 1px solid rgba(125, 211, 252, 0.24);
+}
+
+.scheduler-card {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 8px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  border: 1px solid var(--border);
+}
+
+.status-pending,
+.status-processing {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.12);
+}
+
+.status-sent {
+  color: #bbf7d0;
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.status-failed {
+  color: #fecdd3;
+  background: rgba(251, 113, 133, 0.12);
+}
+
+.status-skipped,
+.status-cancelled {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.12);
 }
 
 .field {
@@ -286,5 +335,9 @@ textarea:focus {
   .hero {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .metrics-reminders {
+    grid-template-columns: 1fr;
   }
 }

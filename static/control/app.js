@@ -3,6 +3,8 @@
 const KNOWLEDGE_STATUS_ENDPOINT = "/control/api/knowledge/status";
 const KNOWLEDGE_SEARCH_ENDPOINT = "/control/api/knowledge/search";
 const HANDOFFS_ENDPOINT = "/control/api/handoffs";
+const REMINDER_SUMMARY_ENDPOINT = "/control/api/reminders/summary";
+const REMINDER_RECENT_ENDPOINT = "/control/api/reminders/recent";
 
 const state = {
   loading: false,
@@ -130,6 +132,61 @@ async function loadHandoffs() {
   renderHandoffs(payload.handoffs);
 }
 
+function statusClass(status) {
+  return `status-badge status-${String(status).toLowerCase()}`;
+}
+
+function countFor(counts, status) {
+  const row = counts.find(function (item) {
+    return item.status === status;
+  });
+  return row ? row.count : 0;
+}
+
+async function loadReminderSummary() {
+  const payload = await fetchJson(REMINDER_SUMMARY_ENDPOINT);
+  byId("reminders-pending").textContent = String(countFor(payload.counts, "PENDING"));
+  byId("reminders-sent").textContent = String(countFor(payload.counts, "SENT"));
+  byId("reminders-failed").textContent = String(countFor(payload.counts, "FAILED"));
+  byId("reminders-skipped").textContent = String(countFor(payload.counts, "SKIPPED"));
+  byId("reminders-cancelled").textContent = String(countFor(payload.counts, "CANCELLED"));
+  byId("scheduler-mode").textContent = payload.scheduler_integration;
+  byId("scheduler-command").textContent = payload.trigger_command;
+}
+
+function renderReminders(reminders) {
+  const list = byId("reminder-list");
+  if (!reminders || reminders.length === 0) {
+    list.innerHTML = '<div class="empty">No reminder or notification activity yet.</div>';
+    return;
+  }
+  list.innerHTML = reminders
+    .map(function (item) {
+      const provider = item.provider || "pending";
+      const providerId = item.provider_message_id || "â€”";
+      return `
+        <section class="handoff-card reminder-card">
+          <h3><span class="${statusClass(item.status)}">${escapeHtml(item.status)}</span> ${escapeHtml(item.appointment_reference || "Appointment")}</h3>
+          <div class="handoff-meta">
+            <span>Type: ${escapeHtml(item.reminder_type)}</span>
+            <span>Channel/provider: ${escapeHtml(item.channel)} / ${escapeHtml(provider)}</span>
+            <span>Scheduled: ${escapeHtml(formatDate(item.scheduled_for))}</span>
+            <span>Sent: ${escapeHtml(formatDate(item.sent_at))}</span>
+            <span>Attempts: ${escapeHtml(item.attempt_count)}</span>
+            <span>Provider message: ${escapeHtml(providerId)}</span>
+            ${item.failure_reason ? `<span>Error: ${escapeHtml(item.failure_reason)}</span>` : ""}
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
+async function loadRecentReminders() {
+  const payload = await fetchJson(REMINDER_RECENT_ENDPOINT);
+  renderReminders(payload.reminders);
+}
+
 async function mutateHandoff(id, action) {
   await fetchJson(`${HANDOFFS_ENDPOINT}/${id}/${action}`, { method: "POST" });
   await loadHandoffs();
@@ -151,11 +208,12 @@ async function refreshAll() {
   state.loading = true;
   setStatus("loading", "Loading");
   try {
-    await Promise.all([loadKnowledgeStatus(), loadHandoffs()]);
+    await Promise.all([loadKnowledgeStatus(), loadHandoffs(), loadReminderSummary(), loadRecentReminders()]);
     setStatus("ready", "Ready");
   } catch (error) {
     setStatus("error", "Error");
     byId("handoff-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+    byId("reminder-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   } finally {
     state.loading = false;
   }
@@ -164,6 +222,7 @@ async function refreshAll() {
 document.addEventListener("DOMContentLoaded", function () {
   byId("btn-refresh-knowledge").addEventListener("click", refreshAll);
   byId("btn-refresh-handoffs").addEventListener("click", refreshAll);
+  byId("btn-refresh-reminders").addEventListener("click", refreshAll);
   byId("btn-test-knowledge").addEventListener("click", function () {
     testKnowledge().catch(function (error) {
       setStatus("error", "Error");

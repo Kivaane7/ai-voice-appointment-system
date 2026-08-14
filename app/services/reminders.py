@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.db.models.appointment import Appointment, AppointmentReminder
+from app.services.notifications import (
+    LogNotificationDeliveryAdapter,
+    NotificationDeliveryResult,
+    NotificationPayload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,22 +42,32 @@ class ReminderDelivery:
 class ReminderDeliveryAdapter:
     """Delivery boundary for reminder notifications."""
 
-    def deliver(self, delivery: ReminderDelivery) -> None:
+    def deliver(self, delivery: ReminderDelivery) -> NotificationDeliveryResult | None:
         raise NotImplementedError
 
 
 class LogReminderDeliveryAdapter(ReminderDeliveryAdapter):
     """Demo adapter that logs reminder delivery without sending messages."""
 
-    def deliver(self, delivery: ReminderDelivery) -> None:
-        logger.info(
-            "demo_reminder_delivery reminder_id=%s organisation_id=%s appointment_id=%s reference=%s channel=%s type=%s",
-            delivery.reminder_id,
-            delivery.organisation_id,
-            delivery.appointment_id,
-            delivery.appointment_reference,
-            delivery.channel,
-            delivery.reminder_type,
+    def __init__(self) -> None:
+        self._adapter = LogNotificationDeliveryAdapter()
+
+    def deliver(self, delivery: ReminderDelivery) -> NotificationDeliveryResult:
+        return self._adapter.deliver(
+            NotificationPayload(
+                notification_id=delivery.reminder_id,
+                organisation_id=delivery.organisation_id,
+                appointment_id=delivery.appointment_id,
+                appointment_reference=delivery.appointment_reference,
+                channel=delivery.channel,
+                notification_type=delivery.reminder_type,
+                subject="Appointment reminder",
+                body=(
+                    "Reminder: appointment "
+                    f"{delivery.appointment_reference} starts at "
+                    f"{delivery.appointment_start.isoformat()}."
+                ),
+            )
         )
 
 
@@ -242,7 +257,7 @@ class ReminderService:
 
         try:
             reminder.attempt_count += 1
-            self._delivery_adapter.deliver(
+            result = self._delivery_adapter.deliver(
                 ReminderDelivery(
                     reminder_id=reminder.id,
                     organisation_id=reminder.organisation_id,
@@ -268,6 +283,9 @@ class ReminderService:
         reminder.status = "SENT"
         reminder.sent_at = current_time
         reminder.failure_reason = None
+        if result is not None:
+            reminder.provider = result.provider
+            reminder.provider_message_id = result.provider_message_id
         session.flush()
         return "SENT"
 
