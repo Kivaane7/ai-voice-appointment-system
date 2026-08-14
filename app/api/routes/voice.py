@@ -1,17 +1,34 @@
-"""Realtime voice WebSocket foundation."""
+"""Realtime voice WebSocket and WebRTC transports."""
 
 import asyncio
+import json
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 
 from app.api.routes.agent import get_conversation_agent_service
+from app.core.config import Settings
 from app.db.session import get_session_factory
 from app.voice.audio import make_audio_frame
 from app.voice.contracts import VoiceEvent, VoiceEventType
 from app.voice.session import VoiceSessionError, VoiceSessionService
+from app.voice.transport import error_payload, event_payload
+from app.voice.webrtc import (
+    WebRTCAudioNormalizer,
+    WebRTCDataChannelTransport,
+    WebRTCOfferRequest,
+    WebRTCOfferResponse,
+    WebRTCOutputAudioTrack,
+    build_rtc_configuration,
+    create_connection_metadata,
+    is_invalid_sdp_error,
+    public_ice_servers,
+)
+
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc.mediastreams import MediaStreamError
 
 router = APIRouter(prefix="/voice", tags=["voice"])
 
@@ -41,17 +58,7 @@ def get_voice_session_service(request: Request) -> VoiceSessionService:
 
 
 def _event_payload(event: VoiceEvent) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "type": event.type.value,
-        "voice_session_id": event.voice_session_id,
-    }
-    if event.thread_id is not None:
-        payload["thread_id"] = event.thread_id
-    if event.generation_id is not None:
-        payload["generation_id"] = event.generation_id
-    if event.payload:
-        payload.update(event.payload)
-    return payload
+    return event_payload(event)
 
 
 def _process_audio_frame_sync(
@@ -108,13 +115,15 @@ async def _send_error(
     message: str,
     voice_session_id: str | None = None,
 ) -> None:
-    payload: dict[str, object] = {
-        "type": VoiceEventType.SESSION_ERROR.value,
-        "error": message,
-    }
-    if voice_session_id is not None:
-        payload["voice_session_id"] = voice_session_id
-    await websocket.send_json(payload)
+    await websocket.send_json(error_payload(message, voice_session_id=voice_session_id))
+
+
+async def _emit_transport_events(
+    transport: WebRTCDataChannelTransport,
+    events: list[VoiceEvent],
+) -> None:
+    for emitted in events:
+        await transport.send_event(emitted)
 
 
 @router.websocket("/realtime")
@@ -269,6 +278,203 @@ async def realtime_voice(websocket: WebSocket) -> None:
                 voice_service.close_session(active_voice_session_id)
             except VoiceSessionError:
                 pass
+
+
+@router.post("/webrtc/offer", response_model=WebRTCOfferResponse)
+async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOfferResponse:
+    """Accept a browser WebRTC offer and attach it to the shared voice session."""
+
+    runtime = getattr(request.app.state, "agent_runtime", None)
+    if runtime is None:
+        raise HTTPException(status_code=503, detail="Agent runtime is unavailable.")
+
+    voice_service: VoiceSessionService = runtime.voice_session_service
+    settings: Settings = request.app.state.settings
+    audio_track = WebRTCOutputAudioTrack()
+    peer = RTCPeerConnection(configuration=build_rtc_configuration(settings))
+    peer.addTrack(audio_track)
+    transport = WebRTCDataChannelTransport(
+        data_channel=peer.createDataChannel("voice-events"),
+        audio_track=audio_track,
+    )
+    voice_state = voice_service.create_session(thread_id=offer.thread_id)
+    metadata = create_connection_metadata(
+        voice_session_id=voice_state.voice_session_id,
+        thread_id=voice_state.thread_id,
+    )
+    audio_sequence = 0
+    reader_tasks: set[asyncio.Task[None]] = set()
+
+    connections = getattr(request.app.state, "webrtc_peer_connections", None)
+    if connections is None:
+        connections = set()
+        request.app.state.webrtc_peer_connections = connections
+    connections.add(peer)
+
+    async def close_peer() -> None:
+        for task in list(reader_tasks):
+            task.cancel()
+        try:
+            voice_service.close_session(voice_state.voice_session_id)
+        except VoiceSessionError:
+            pass
+        await transport.close()
+        await peer.close()
+        connections.discard(peer)
+
+    async def send_initial_events() -> None:
+        await transport.send_event(voice_state.events[-1])
+        try:
+            timings = await asyncio.to_thread(voice_service.prepare_speech_stack)
+        except VoiceSessionError as exc:
+            transport._data_channel.send(
+                json.dumps(
+                    error_payload(
+                        str(exc),
+                        voice_session_id=voice_state.voice_session_id,
+                    )
+                )
+            )
+            return
+        if timings and transport._data_channel.readyState == "open":
+            transport._data_channel.send(
+                json.dumps(
+                    {
+                        "type": VoiceEventType.SESSION_UPDATED.value,
+                        "voice_session_id": voice_state.voice_session_id,
+                        "status": "prepared",
+                        **timings,
+                    }
+                )
+            )
+
+    @transport._data_channel.on("open")
+    def on_data_channel_open() -> None:
+        asyncio.create_task(send_initial_events())
+
+    @transport._data_channel.on("message")
+    def on_data_channel_message(message: str) -> None:
+        async def handle_message() -> None:
+            try:
+                event = VoiceRealtimeClientEvent.model_validate_json(message)
+                if event.type == "transcript.final":
+                    if not event.text:
+                        transport._data_channel.send(
+                            json.dumps(
+                                error_payload(
+                                    "Final transcript text is required.",
+                                    voice_session_id=voice_state.voice_session_id,
+                                )
+                            )
+                        )
+                        return
+                    events = await asyncio.to_thread(
+                        _process_final_transcript_sync,
+                        voice_service,
+                        voice_state.voice_session_id,
+                        event.text,
+                    )
+                    await _emit_transport_events(transport, events)
+                elif event.type == "response.cancel":
+                    await transport.send_event(
+                        voice_service.cancel_active_response(voice_state.voice_session_id)
+                    )
+                elif event.type == "session.close":
+                    await transport.send_event(
+                        voice_service.close_session(voice_state.voice_session_id).events[-1]
+                    )
+                    await close_peer()
+                else:
+                    transport._data_channel.send(
+                        json.dumps(
+                            error_payload(
+                                f"Unsupported voice event '{event.type}'.",
+                                voice_session_id=voice_state.voice_session_id,
+                            )
+                        )
+                    )
+            except (ValidationError, ValueError):
+                transport._data_channel.send(
+                    json.dumps(
+                        error_payload(
+                            "Malformed voice event.",
+                            voice_session_id=voice_state.voice_session_id,
+                        )
+                    )
+                )
+            except VoiceSessionError as exc:
+                transport._data_channel.send(
+                    json.dumps(
+                        error_payload(str(exc), voice_session_id=voice_state.voice_session_id)
+                    )
+                )
+
+        asyncio.create_task(handle_message())
+
+    @peer.on("track")
+    def on_track(track) -> None:
+        if track.kind != "audio":
+            return
+
+        async def read_audio() -> None:
+            nonlocal audio_sequence
+            try:
+                while True:
+                    frame = await track.recv()
+                    audio_sequence += 1
+                    internal = WebRTCAudioNormalizer.to_internal_frame(
+                        frame,
+                        sequence=audio_sequence,
+                    )
+                    events = await asyncio.to_thread(
+                        _process_audio_frame_sync,
+                        voice_service,
+                        voice_state.voice_session_id,
+                        internal,
+                    )
+                    await _emit_transport_events(transport, events)
+            except (MediaStreamError, asyncio.CancelledError):
+                return
+            except Exception as exc:
+                if transport._data_channel.readyState == "open":
+                    transport._data_channel.send(
+                        json.dumps(
+                            error_payload(
+                                f"WebRTC audio failed: {type(exc).__name__}.",
+                                voice_session_id=voice_state.voice_session_id,
+                            )
+                        )
+                    )
+
+        task = asyncio.create_task(read_audio())
+        reader_tasks.add(task)
+        task.add_done_callback(reader_tasks.discard)
+
+    @peer.on("connectionstatechange")
+    async def on_connection_state_change() -> None:
+        if peer.connectionState in {"failed", "closed", "disconnected"}:
+            await close_peer()
+
+    try:
+        await peer.setRemoteDescription(
+            RTCSessionDescription(sdp=offer.sdp, type=offer.type)
+        )
+        answer = await peer.createAnswer()
+        await peer.setLocalDescription(answer)
+    except Exception as exc:
+        await close_peer()
+        if is_invalid_sdp_error(exc):
+            raise HTTPException(status_code=400, detail="Invalid WebRTC offer.") from exc
+        raise HTTPException(status_code=400, detail="WebRTC offer failed.") from exc
+
+    return WebRTCOfferResponse(
+        sdp=peer.localDescription.sdp,
+        type=peer.localDescription.type,
+        voice_session_id=voice_state.voice_session_id,
+        thread_id=voice_state.thread_id,
+        transport_connection_id=metadata.transport_connection_id,
+        ice_servers=public_ice_servers(settings),
+    )
 
 
 def _required_session_id(

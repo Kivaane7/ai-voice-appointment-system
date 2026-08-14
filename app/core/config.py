@@ -39,6 +39,9 @@ class Settings(BaseSettings):
     ai_model_profile: str = DEFAULT_MODEL_PROFILE
     google_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
+    webrtc_ice_urls: str = ""
+    webrtc_turn_username: str | None = None
+    webrtc_turn_password: SecretStr | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -84,7 +84,7 @@ def test_demo_static_javascript() -> None:
 
 
 def test_demo_js_real_web_call_uses_getusermedia_websocket_pcm_path() -> None:
-    """Real Web Call captures browser PCM and sends it to /voice/realtime."""
+    """WebSocket realtime fallback captures browser PCM and sends it to /voice/realtime."""
 
     app = create_app()
     with TestClient(app) as client:
@@ -99,6 +99,22 @@ def test_demo_js_real_web_call_uses_getusermedia_websocket_pcm_path() -> None:
         assert "float32ToPcm16Bytes" in js_text
         assert "realtimeSocket.send(pcm16)" in js_text
         assert "AudioWorklet" in js_text or "audioWorklet" in js_text
+
+
+def test_demo_js_real_web_call_prefers_webrtc_with_websocket_fallback() -> None:
+    """Web Call tries WebRTC first while preserving WebSocket debug fallback."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert 'const WEBRTC_VOICE_OFFER_ENDPOINT = "/voice/webrtc/offer";' in js_text
+        assert "new RTCPeerConnection()" in js_text
+        assert "createOffer()" in js_text
+        assert "setRemoteDescription" in js_text
+        assert "startRealtimeWebSocketCall()" in js_text
+        assert 'params.get("voiceTransport") === "websocket"' in js_text
 
 
 def test_demo_js_real_web_call_plays_server_audio_without_speechsynthesis() -> None:

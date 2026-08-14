@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.18",
+    "aiortc>=1.15,<2.0",
     "fastapi>=0.115",
     "langchain-google-genai>=4.0",
     "langgraph>=1.0",

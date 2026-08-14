@@ -138,3 +138,9 @@ class RealtimeTransportAdapter(Protocol):
 
     async def send_event(self, event: VoiceEvent) -> None:
         """Send one realtime event to the transport."""
+
+    async def send_audio(self, event: VoiceEvent) -> None:
+        """Send one current-generation audio event to the transport."""
+
+    async def close(self) -> None:
+        """Close the transport and release connection resources."""

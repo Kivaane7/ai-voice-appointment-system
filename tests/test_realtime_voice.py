@@ -4,7 +4,13 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from uuid import uuid4
 
+import asyncio
+import base64
+
+import av
+import numpy as np
 import pytest
+from aiortc import MediaStreamTrack, RTCPeerConnection
 from fastapi.testclient import TestClient
 
 from app.agent.checkpoint import CheckpointResource
@@ -18,11 +24,20 @@ from app.voice.contracts import (
     SpeechToTextAdapter,
     TextToSpeechAdapter,
     TurnDetectionAdapter,
+    VoiceEvent,
     VoiceActivityDetector,
     VoiceEventType,
     VoiceSessionStatus,
 )
+from app.voice.audio import sine_pcm16
 from app.voice.session import VoiceSessionError, VoiceSessionService
+from app.voice.webrtc import (
+    WEBRTC_TRANSPORT,
+    WebRTCAudioNormalizer,
+    WebRTCDataChannelTransport,
+    WebRTCOutputAudioTrack,
+    create_connection_metadata,
+)
 
 
 @dataclass
@@ -260,6 +275,131 @@ def test_websocket_disconnect_cleans_session() -> None:
 
     with pytest.raises(VoiceSessionError):
         runtime.voice_session_service.get_session(voice_session_id)
+
+
+def test_webrtc_rejects_malformed_sdp() -> None:
+    runtime = CloseRecordingRuntime()
+
+    with TestClient(voice_test_app(runtime)) as client:
+        response = client.post(
+            "/voice/webrtc/offer",
+            json={"type": "offer", "sdp": "not real sdp", "thread_id": str(uuid4())},
+        )
+
+    assert response.status_code == 400
+    assert "WebRTC" in response.json()["detail"] or "Invalid" in response.json()["detail"]
+
+
+def test_webrtc_offer_creates_voice_session_and_answer() -> None:
+    class SilentAudioTrack(MediaStreamTrack):
+        kind = "audio"
+
+        async def recv(self):
+            frame = av.AudioFrame(format="s16", layout="mono", samples=160)
+            frame.sample_rate = 16_000
+            return frame
+
+    async def make_offer() -> dict[str, str]:
+        peer = RTCPeerConnection()
+        peer.createDataChannel("client-control")
+        peer.addTrack(SilentAudioTrack())
+        offer = await peer.createOffer()
+        await peer.setLocalDescription(offer)
+        payload = {
+            "type": peer.localDescription.type,
+            "sdp": peer.localDescription.sdp,
+        }
+        await peer.close()
+        return payload
+
+    runtime = CloseRecordingRuntime()
+    thread_id = str(uuid4())
+    offer = asyncio.run(make_offer())
+    offer["thread_id"] = thread_id
+
+    with TestClient(voice_test_app(runtime)) as client:
+        response = client.post("/voice/webrtc/offer", json=offer)
+        body = response.json()
+        assert runtime.voice_session_service.get_session(body["voice_session_id"]).thread_id == thread_id
+
+    assert response.status_code == 200
+    assert body["type"] == "answer"
+    assert body["voice_session_id"]
+    assert body["thread_id"] == thread_id
+    assert body["transport_connection_id"]
+
+
+def test_webrtc_audio_normalizer_outputs_internal_pcm16_mono_16khz() -> None:
+    samples = np.ones((1, 480), dtype=np.float32) * 0.2
+    frame = av.AudioFrame.from_ndarray(samples, format="flt", layout="mono")
+    frame.sample_rate = 48_000
+
+    normalized = WebRTCAudioNormalizer.to_internal_frame(frame, sequence=7)
+
+    assert normalized.sequence == 7
+    assert normalized.format.sample_rate == 16_000
+    assert normalized.format.channels == 1
+    assert normalized.format.encoding == AudioEncoding.PCM16
+    assert len(normalized.payload) % 2 == 0
+
+
+def test_webrtc_transport_enqueues_audio_and_cancels_stale_generation() -> None:
+    class FakeChannel:
+        readyState = "open"
+
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        def send(self, payload: str) -> None:
+            self.sent.append(payload)
+
+    async def run() -> None:
+        channel = FakeChannel()
+        track = WebRTCOutputAudioTrack()
+        transport = WebRTCDataChannelTransport(
+            data_channel=channel,
+            audio_track=track,
+        )
+        audio = base64.b64encode(sine_pcm16(duration_seconds=0.04).payload).decode("ascii")
+        await transport.send_event(
+            VoiceEvent(
+                type=VoiceEventType.RESPONSE_AUDIO_DELTA,
+                voice_session_id="voice-1",
+                generation_id=3,
+                payload={
+                    "audio": audio,
+                    "sequence": 1,
+                    "sample_rate": 16_000,
+                    "channels": 1,
+                    "encoding": "pcm16",
+                },
+            )
+        )
+        await transport.send_event(
+            VoiceEvent(
+                type=VoiceEventType.RESPONSE_CANCELLED,
+                voice_session_id="voice-1",
+                generation_id=3,
+            )
+        )
+        await transport.close()
+        assert len(channel.sent) == 2
+
+    asyncio.run(run())
+
+
+def test_webrtc_connection_metadata_is_telephony_ready_without_database_table() -> None:
+    metadata = create_connection_metadata(
+        voice_session_id="voice-1",
+        thread_id="thread-1",
+    )
+
+    assert metadata.transport == WEBRTC_TRANSPORT
+    assert metadata.voice_session_id == "voice-1"
+    assert metadata.thread_id == "thread-1"
+    assert metadata.provider_call_id is None
+    assert metadata.caller_number is None
+    assert metadata.called_number is None
 
 
 def test_no_booking_logic_is_duplicated_in_voice_session_service() -> None:

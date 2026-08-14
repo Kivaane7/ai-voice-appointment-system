@@ -1,0 +1,236 @@
+"""WebRTC realtime transport boundary for browser web-call audio."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from fractions import Fraction
+from uuid import uuid4
+
+import av
+import numpy as np
+from aiortc import (
+    RTCConfiguration,
+    RTCIceServer,
+    RTCPeerConnection,
+    RTCSessionDescription,
+    MediaStreamTrack,
+)
+from aiortc.exceptions import InvalidStateError
+from aiortc.mediastreams import MediaStreamError
+from av.audio.frame import AudioFrame as AvAudioFrame
+from pydantic import BaseModel, Field
+
+from app.core.config import Settings
+from app.voice.audio import (
+    PCM16_BYTES_PER_SAMPLE,
+    VOICE_CHANNELS,
+    VOICE_SAMPLE_RATE,
+    float32_to_pcm16_bytes,
+    make_audio_frame,
+    pcm16_bytes_to_float32,
+)
+from app.voice.contracts import AudioFrame, VoiceEvent, VoiceEventType
+from app.voice.transport import VoiceConnectionMetadata, event_payload
+
+
+WEBRTC_TRANSPORT = "webrtc"
+
+
+class WebRTCOfferRequest(BaseModel):
+    """Demo signaling request for one browser-created WebRTC offer."""
+
+    sdp: str = Field(min_length=1, max_length=2_000_000)
+    type: str = Field(pattern="^offer$")
+    thread_id: str | None = Field(default=None, max_length=80)
+
+
+class WebRTCOfferResponse(BaseModel):
+    """Server answer plus transport/session identity for the browser."""
+
+    sdp: str
+    type: str = "answer"
+    voice_session_id: str
+    thread_id: str | None = None
+    transport_connection_id: str
+    ice_servers: list[dict[str, object]] = Field(default_factory=list)
+
+
+class WebRTCAudioNormalizer:
+    """Normalize provider-specific WebRTC audio frames to PCM16 mono 16 kHz."""
+
+    @staticmethod
+    def to_internal_frame(
+        frame: AvAudioFrame,
+        *,
+        sequence: int,
+    ) -> AudioFrame:
+        sample_rate = int(frame.sample_rate or VOICE_SAMPLE_RATE)
+        samples = frame.to_ndarray()
+        if samples.ndim == 2:
+            # aiortc/av commonly yields (channels, samples) for planar audio.
+            mono = samples.astype(np.float32).mean(axis=0)
+        else:
+            mono = samples.astype(np.float32).reshape(-1)
+
+        if np.issubdtype(samples.dtype, np.integer):
+            max_abs = float(np.iinfo(samples.dtype).max)
+            mono = mono / max_abs
+
+        if sample_rate != VOICE_SAMPLE_RATE and mono.size:
+            duration = mono.shape[0] / float(sample_rate)
+            new_count = max(1, int(duration * VOICE_SAMPLE_RATE))
+            old_positions = np.linspace(0.0, duration, num=mono.shape[0], endpoint=False)
+            new_positions = np.linspace(0.0, duration, num=new_count, endpoint=False)
+            mono = np.interp(new_positions, old_positions, mono).astype(np.float32)
+
+        return make_audio_frame(
+            float32_to_pcm16_bytes(mono),
+            sequence=sequence,
+            sample_rate=VOICE_SAMPLE_RATE,
+            channels=VOICE_CHANNELS,
+        )
+
+
+class WebRTCOutputAudioTrack(MediaStreamTrack):
+    """Paced outgoing assistant-audio track backed by internal PCM frames."""
+
+    kind = "audio"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._queue: asyncio.Queue[tuple[int, AudioFrame] | None] = asyncio.Queue()
+        self._cancelled_generations: set[int] = set()
+        self._timestamp = 0
+
+    async def enqueue(self, *, generation_id: int, frame: AudioFrame) -> None:
+        """Queue current-generation audio for browser playback."""
+
+        await self._queue.put((generation_id, frame))
+
+    def cancel_generation(self, generation_id: int | None) -> None:
+        """Drop stale queued audio for an interrupted generation."""
+
+        if generation_id is not None:
+            self._cancelled_generations.add(generation_id)
+
+    async def close_queue(self) -> None:
+        await self._queue.put(None)
+
+    async def recv(self) -> AvAudioFrame:
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                raise MediaStreamError
+            generation_id, frame = item
+            if generation_id not in self._cancelled_generations:
+                return self._to_av_frame(frame)
+
+    def _to_av_frame(self, frame: AudioFrame) -> AvAudioFrame:
+        samples = pcm16_bytes_to_float32(frame.payload)
+        pcm = np.frombuffer(float32_to_pcm16_bytes(samples), dtype=np.int16)
+        av_frame = AvAudioFrame(format="s16", layout="mono", samples=pcm.shape[0])
+        av_frame.planes[0].update(pcm.tobytes())
+        av_frame.sample_rate = frame.format.sample_rate
+        av_frame.pts = self._timestamp
+        av_frame.time_base = Fraction(1, frame.format.sample_rate)
+        self._timestamp += pcm.shape[0]
+        return av_frame
+
+
+class WebRTCDataChannelTransport:
+    """Control/event transport over WebRTC data channel plus audio track."""
+
+    def __init__(
+        self,
+        *,
+        data_channel,
+        audio_track: WebRTCOutputAudioTrack,
+    ) -> None:
+        self._data_channel = data_channel
+        self._audio_track = audio_track
+
+    async def send_event(self, event: VoiceEvent) -> None:
+        payload = event_payload(event)
+        if event.type == VoiceEventType.RESPONSE_AUDIO_DELTA:
+            await self.send_audio(event)
+        if event.type == VoiceEventType.RESPONSE_CANCELLED:
+            self._audio_track.cancel_generation(event.generation_id)
+        if self._data_channel.readyState == "open":
+            self._data_channel.send(json.dumps(payload))
+
+    async def send_audio(self, event: VoiceEvent) -> None:
+        payload = event.payload or {}
+        audio = payload.get("audio")
+        if not isinstance(audio, str) or event.generation_id is None:
+            return
+        import base64
+
+        frame = make_audio_frame(
+            base64.b64decode(audio),
+            sequence=int(payload.get("sequence", 0) or 0),
+            sample_rate=int(payload.get("sample_rate", VOICE_SAMPLE_RATE) or VOICE_SAMPLE_RATE),
+            channels=int(payload.get("channels", VOICE_CHANNELS) or VOICE_CHANNELS),
+        )
+        await self._audio_track.enqueue(generation_id=event.generation_id, frame=frame)
+
+    async def close(self) -> None:
+        await self._audio_track.close_queue()
+
+
+def build_rtc_configuration(settings: Settings) -> RTCConfiguration | None:
+    """Build localhost-friendly ICE config with optional future STUN/TURN support."""
+
+    urls = [item.strip() for item in settings.webrtc_ice_urls.split(",") if item.strip()]
+    if not urls:
+        return None
+    username = settings.webrtc_turn_username
+    password = (
+        settings.webrtc_turn_password.get_secret_value()
+        if settings.webrtc_turn_password is not None
+        else None
+    )
+    return RTCConfiguration(
+        iceServers=[
+            RTCIceServer(
+                urls=urls,
+                username=username,
+                credential=password,
+            )
+        ]
+    )
+
+
+def public_ice_servers(settings: Settings) -> list[dict[str, object]]:
+    """Return browser ICE config without exposing TURN credentials in logs/docs."""
+
+    urls = [item.strip() for item in settings.webrtc_ice_urls.split(",") if item.strip()]
+    if not urls:
+        return []
+    server: dict[str, object] = {"urls": urls}
+    if settings.webrtc_turn_username:
+        server["username"] = settings.webrtc_turn_username
+    if settings.webrtc_turn_password is not None:
+        server["credential"] = settings.webrtc_turn_password.get_secret_value()
+    return [server]
+
+
+def create_connection_metadata(
+    *,
+    voice_session_id: str | None = None,
+    thread_id: str | None = None,
+) -> VoiceConnectionMetadata:
+    """Create transport identity now and telephony-ready identity later."""
+
+    return VoiceConnectionMetadata(
+        transport_connection_id=str(uuid4()),
+        transport=WEBRTC_TRANSPORT,
+        voice_session_id=voice_session_id,
+        thread_id=thread_id,
+    )
+
+
+def is_invalid_sdp_error(exc: Exception) -> bool:
+    """Return whether aiortc rejected malformed signaling."""
+
+    return isinstance(exc, (ValueError, InvalidStateError))

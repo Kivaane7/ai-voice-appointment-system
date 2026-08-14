@@ -53,6 +53,10 @@ def create_app(
             )
             raise
         finally:
+            peer_connections = getattr(application.state, "webrtc_peer_connections", set())
+            for peer in list(peer_connections):
+                await peer.close()
+            peer_connections.clear()
             application.state.agent_runtime = None
             if runtime is not None:
                 runtime.close()

@@ -622,3 +622,182 @@ Procedure:
 
 Do not mark microphone, listening quality, or barge-in feel as passed until the
 human user performs this test.
+
+## Phase 3 — WebRTC Transport and Telephony-Ready Boundary
+
+Date: 2026-08-14
+
+Phase 3 adds WebRTC as a realtime browser media transport while preserving the
+existing WebSocket Web Call path as a debug/fallback transport.
+
+The intelligence path remains unchanged:
+
+```text
+Browser
+   ├── WebSocket /voice/realtime
+   └── WebRTC /voice/webrtc/offer
+              ↓
+      RealtimeTransportAdapter
+              ↓
+      VoiceSessionService
+              ↓
+      Silero VAD / faster-whisper / Pocket TTS
+              ↓
+      ConversationAgentService
+              ↓
+      LangGraph + appointment services
+```
+
+Future telephony uses the same shape:
+
+```text
+Phone / PSTN / SIP
+        ↓
+TelephonyAdapter
+        ↓
+same VoiceSessionService
+        ↓
+same ConversationAgentService
+        ↓
+same appointment backend
+```
+
+### WebSocket role
+
+`/voice/realtime` remains available for:
+
+- local debugging
+- automated integration tests
+- fallback when WebRTC is unavailable
+- controlled PCM16 frame testing
+
+It still accepts:
+
+- JSON lifecycle/control events
+- binary PCM16 mono 16 kHz frames
+
+### WebRTC role
+
+`POST /voice/webrtc/offer` is the simple demo signaling endpoint.
+
+The browser sends:
+
+- SDP offer
+- optional existing `thread_id`
+
+The server returns:
+
+- SDP answer
+- `voice_session_id`
+- `transport_connection_id`
+- attached `thread_id`
+- browser ICE server configuration
+
+The browser Web Call button now prefers WebRTC when `RTCPeerConnection` is
+available. The WebSocket path can still be forced for debugging with:
+
+```text
+?voiceTransport=websocket
+```
+
+### Audio formats
+
+WebRTC RTP/media formats stay inside the WebRTC adapter.
+
+Incoming WebRTC audio is normalized to:
+
+```text
+PCM16
+mono
+16 kHz
+AudioFrame
+```
+
+before it reaches `VoiceSessionService`.
+
+Pocket TTS output remains internal PCM frames and is paced through an outgoing
+WebRTC audio track instead of leaking provider-specific audio into the browser
+control path.
+
+### Control and lifecycle
+
+WebRTC uses a data channel for the same lifecycle vocabulary:
+
+- `session.created`
+- `session.updated`
+- `speech_started`
+- `speech_stopped`
+- `transcript.final`
+- `response.created`
+- `response.text.done`
+- `response.audio.delta`
+- `response.audio.done`
+- `response.cancelled`
+- `session.error`
+- `session.ended`
+
+The data channel carries events only. Appointment logic is not duplicated in
+the transport.
+
+### Cancellation and stale audio
+
+`VoiceSessionService` remains the authority for `generation_id`.
+
+When barge-in/interruption happens:
+
+```text
+speech_started
+        ↓
+cancel active generation
+        ↓
+response.cancelled
+        ↓
+drop stale queued audio
+        ↓
+continue the new user turn
+```
+
+No WebRTC-specific appointment or LangGraph logic exists.
+
+### Session identity
+
+The transport layer now distinguishes:
+
+| ID | Meaning |
+|---|---|
+| `transport_connection_id` | one WebRTC/WebSocket/future call transport connection |
+| `voice_session_id` | one voice session managed by `VoiceSessionService` |
+| `thread_id` | the existing appointment conversation thread |
+
+Future telephone metadata can attach:
+
+- provider call ID
+- caller number
+- called number
+
+No database table was added in Phase 3 because current persistence is not
+required for transport metadata.
+
+### ICE / STUN / TURN readiness
+
+Localhost can use direct host ICE candidates.
+
+Future deployment can configure:
+
+```text
+WEBRTC_ICE_URLS=stun:example.com:3478,turn:example.com:3478
+WEBRTC_TURN_USERNAME=...
+WEBRTC_TURN_PASSWORD=...
+```
+
+No TURN credentials are hardcoded.
+
+### Manual status
+
+Human live microphone quality, audible TTS quality, and barge-in feel remain:
+
+```text
+MANUAL DEFERRED
+```
+
+They must be tested by a human in the browser before being marked passed.

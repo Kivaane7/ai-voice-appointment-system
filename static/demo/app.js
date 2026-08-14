@@ -14,6 +14,7 @@
   const VOICE_LISTENING_TIMEOUT_MS = 45000;
   const AGENT_MESSAGE_ENDPOINT = "/agent/message";
   const REALTIME_VOICE_ENDPOINT = "/voice/realtime";
+  const WEBRTC_VOICE_OFFER_ENDPOINT = "/voice/webrtc/offer";
   const REALTIME_SAMPLE_RATE = 16000;
 
   /* ── Application State ──────────────────────────────────── */
@@ -30,13 +31,18 @@
   let currentMode = "chat";       // "chat" | "voice"
   let currentVoiceChannel = "web"; // "web" | "phone"
   let realtimeSocket = null;
+  let realtimePeerConnection = null;
+  let realtimeDataChannel = null;
+  let realtimeRemoteAudio = null;
   let realtimeVoiceSessionId = null;
+  let realtimeTransportConnectionId = null;
   let realtimeMediaStream = null;
   let realtimeAudioContext = null;
   let realtimeProcessor = null;
   let realtimeSource = null;
   let realtimeSequence = 0;
   let realtimeActive = false;
+  let realtimeTransport = null; // "webrtc" | "websocket" | null
   let currentAudioGenerationId = null;
   let queuedAudioSources = [];
 
@@ -488,6 +494,97 @@
     return protocol + "//" + window.location.host + REALTIME_VOICE_ENDPOINT;
   }
 
+  function preferWebSocketDebugTransport() {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("voiceTransport") === "websocket";
+  }
+
+  function attachRealtimeDataChannel(channel) {
+    realtimeDataChannel = channel;
+    realtimeDataChannel.onmessage = function (message) {
+      try { handleRealtimeVoiceEvent(JSON.parse(message.data)); } catch (err) {
+        console.warn("Realtime voice event error:", err);
+      }
+    };
+    realtimeDataChannel.onclose = function () {
+      if (realtimeTransport === "webrtc") {
+        setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
+      }
+    };
+  }
+
+  async function startRealtimeWebRtcCall() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.RTCPeerConnection) {
+      return false;
+    }
+    clearMicrophonePermissionWarning();
+    stopRealtimePlaybackForGeneration();
+    realtimeActive = true;
+    realtimeTransport = "webrtc";
+    realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    realtimePeerConnection = new RTCPeerConnection();
+    realtimePeerConnection.ondatachannel = function (event) {
+      attachRealtimeDataChannel(event.channel);
+    };
+    realtimePeerConnection.ontrack = function (event) {
+      if (!realtimeRemoteAudio) {
+        realtimeRemoteAudio = document.createElement("audio");
+        realtimeRemoteAudio.autoplay = true;
+      }
+      if (event.streams && event.streams[0]) {
+        realtimeRemoteAudio.srcObject = event.streams[0];
+      }
+    };
+    realtimePeerConnection.onconnectionstatechange = function () {
+      if (!realtimePeerConnection) return;
+      if (["failed", "closed", "disconnected"].includes(realtimePeerConnection.connectionState)) {
+        realtimeActive = false;
+        setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
+      }
+    };
+    realtimeMediaStream.getAudioTracks().forEach(function (track) {
+      realtimePeerConnection.addTrack(track, realtimeMediaStream);
+    });
+
+    const offer = await realtimePeerConnection.createOffer();
+    await realtimePeerConnection.setLocalDescription(offer);
+    const response = await fetch(WEBRTC_VOICE_OFFER_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: realtimePeerConnection.localDescription.type,
+        sdp: realtimePeerConnection.localDescription.sdp,
+        thread_id: currentThreadId || null,
+      }),
+    });
+    if (!response.ok) {
+      throw new Error("WebRTC signaling failed with HTTP " + response.status);
+    }
+    const answer = await response.json();
+    realtimeVoiceSessionId = answer.voice_session_id || null;
+    realtimeTransportConnectionId = answer.transport_connection_id || null;
+    if (answer.thread_id) {
+      currentThreadId = answer.thread_id;
+      sessionStorage.setItem(STORAGE_KEY_THREAD, answer.thread_id);
+    }
+    await realtimePeerConnection.setRemoteDescription({
+      type: answer.type,
+      sdp: answer.sdp,
+    });
+    isListening = true;
+    manualListening = true;
+    setVoiceOrbState("connecting", "Connectingâ€¦", "Starting WebRTC Web Call.");
+    showVoiceControls("listening");
+    return true;
+  }
+
   function stopRealtimePlaybackForGeneration(generationId) {
     queuedAudioSources.forEach(function (entry) {
       if (!generationId || entry.generationId === generationId) {
@@ -611,13 +708,14 @@
     }
   }
 
-  async function startRealtimeWebCall() {
+  async function startRealtimeWebSocketCall() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.WebSocket) {
       return false;
     }
     clearMicrophonePermissionWarning();
     stopRealtimePlaybackForGeneration();
     realtimeActive = true;
+    realtimeTransport = "websocket";
     realtimeSequence = 0;
     realtimeSocket = new WebSocket(realtimeWsUrl());
     realtimeSocket.binaryType = "arraybuffer";
@@ -670,11 +768,40 @@
     return true;
   }
 
+  async function startRealtimeWebCall() {
+    if (!preferWebSocketDebugTransport()) {
+      try {
+        if (await startRealtimeWebRtcCall()) return true;
+      } catch (err) {
+        console.warn("WebRTC Web Call unavailable, falling back to WebSocket realtime:", err);
+        stopRealtimeWebCall();
+      }
+    }
+    return startRealtimeWebSocketCall();
+  }
+
   function stopRealtimeWebCall() {
     realtimeActive = false;
+    realtimeTransport = null;
     isListening = false;
     manualListening = false;
     stopRealtimePlaybackForGeneration();
+    if (realtimeDataChannel && realtimeDataChannel.readyState === "open") {
+      realtimeDataChannel.send(JSON.stringify({
+        type: "session.close",
+        voice_session_id: realtimeVoiceSessionId,
+      }));
+    }
+    realtimeDataChannel = null;
+    if (realtimePeerConnection) {
+      try { realtimePeerConnection.close(); } catch (_) {}
+      realtimePeerConnection = null;
+    }
+    if (realtimeRemoteAudio) {
+      try { realtimeRemoteAudio.pause(); } catch (_) {}
+      realtimeRemoteAudio.srcObject = null;
+      realtimeRemoteAudio = null;
+    }
     if (realtimeProcessor) {
       try { realtimeProcessor.disconnect(); } catch (_) {}
       realtimeProcessor = null;
@@ -696,6 +823,7 @@
     }
     realtimeSocket = null;
     realtimeVoiceSessionId = null;
+    realtimeTransportConnectionId = null;
     showVoiceControls("idle");
   }
 
