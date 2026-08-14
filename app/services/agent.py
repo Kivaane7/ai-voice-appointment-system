@@ -379,7 +379,7 @@ class ConversationAgentService:
         lines = [
             line
             for line in answer.splitlines()
-            if not line.strip().casefold().startswith("source:")
+            if not line.strip().casefold().startswith(("source:", "sources:"))
         ]
         natural = "\n".join(lines).strip()
         natural = re.sub(

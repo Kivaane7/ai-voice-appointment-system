@@ -64,7 +64,12 @@ def _future_month_day(*, day: int, month: int, today: date) -> date | None:
     return parsed
 
 
-def parse_natural_date(value: str, *, today: date) -> date | None:
+def parse_natural_date(
+    value: str,
+    *,
+    today: date,
+    allow_standalone_day: bool = False,
+) -> date | None:
     """Parse bounded appointment-date language using the business-local date.
 
     This intentionally handles common receptionist phrases only. It does not
@@ -90,7 +95,7 @@ def parse_natural_date(value: str, *, today: date) -> date | None:
         return parsed if parsed >= today else None
 
     weekday_match = re.search(
-        r"\b(this|next)\s+"
+        r"\b(?:(this|next)\s+)?"
         r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
         normalized,
     )
@@ -100,6 +105,8 @@ def parse_natural_date(value: str, *, today: date) -> date | None:
         days_ahead = (target_weekday - today.weekday()) % 7
         if modifier == "next":
             days_ahead = days_ahead or 7
+        elif modifier is None and days_ahead == 0:
+            days_ahead = 7
         return today + timedelta(days=days_ahead)
 
     day_month_match = re.search(
@@ -128,6 +135,17 @@ def parse_natural_date(value: str, *, today: date) -> date | None:
             month=_MONTHS[month_day_match.group(1)],
             today=today,
         )
+    if allow_standalone_day:
+        standalone_day_match = re.fullmatch(
+            r"(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?",
+            normalized,
+        )
+        if standalone_day_match is not None:
+            return _future_month_day(
+                day=int(standalone_day_match.group(1)),
+                month=today.month,
+                today=today,
+            )
     return None
 
 

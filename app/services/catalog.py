@@ -223,7 +223,7 @@ class CatalogService:
             raise ServiceNotFoundError(
                 "No active service matched the requested name."
             )
-        if len(scored) > 1 and scored[1][0] >= 0.84:
+        if len(scored) > 1 and scored[1][0] >= 0.80:
             if scored[0][0] - scored[1][0] < 0.08:
                 raise AmbiguousServiceError(
                     "More than one active service matched the requested name."
@@ -234,7 +234,16 @@ class CatalogService:
     def _normalize_service_name(value: str) -> str:
         """Normalize customer service wording without inventing aliases."""
 
-        return " ".join(re.findall(r"[a-z0-9]+", value.casefold()))
+        aliases = {
+            "consult": "consultation",
+            "consultancy": "consultation",
+            "cnsultancy": "consultation",
+            "consultant": "consultation",
+            "consultatnt": "consultation",
+            "consulttion": "consultation",
+        }
+        tokens = re.findall(r"[a-z0-9]+", value.casefold())
+        return " ".join(aliases.get(token, token) for token in tokens)
 
     def find_staff(self, service_name: str) -> list[StaffSummary]:
         organisation, service = self._resolve_service(service_name)

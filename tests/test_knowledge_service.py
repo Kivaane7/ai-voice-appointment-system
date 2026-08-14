@@ -210,6 +210,32 @@ def test_conversation_agent_uses_knowledge_without_model_fallback() -> None:
     assert graph.calls[-1]["application_response"] == result.response
 
 
+def test_customer_compound_knowledge_answer_has_no_retrieval_metadata() -> None:
+    Session = _session_factory()
+    graph = EchoGraph()
+    with Session() as session:
+        _seed(session)
+        service = ConversationAgentService(
+            graph=graph,
+            provider="test",
+            model_name="deterministic",
+            knowledge_service=KnowledgeService(organisation_slug="techorin-demo"),
+        )
+
+        result = service.respond(
+            "Where are you located and do you have parking?",
+            session=session,
+        )
+
+    assert "Main Demo Office" in result.response
+    assert "visitor parking" in result.response
+    assert "Source:" not in result.response
+    assert "Sources:" not in result.response
+    assert "score" not in result.response.casefold()
+    assert "Demo parking guidance" not in result.response
+    assert "Demo location" not in result.response
+
+
 def test_knowledge_interruption_preserves_active_booking_workflow() -> None:
     Session = _session_factory()
     graph = EchoGraph(

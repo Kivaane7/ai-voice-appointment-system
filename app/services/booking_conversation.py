@@ -234,9 +234,18 @@ class BookingConversationService:
         del message
         return None
 
-    def _parse_date(self, message: str) -> date | None:
+    def _parse_date(
+        self,
+        message: str,
+        *,
+        allow_standalone_day: bool = False,
+    ) -> date | None:
         today = self._now_factory().astimezone(self._timezone).date()
-        return parse_natural_date(message, today=today)
+        return parse_natural_date(
+            message,
+            today=today,
+            allow_standalone_day=allow_standalone_day,
+        )
 
     @staticmethod
     def _looks_like_date_attempt(message: str) -> bool:
@@ -401,7 +410,9 @@ class BookingConversationService:
             flags=re.IGNORECASE,
         )
         if svc_match:
-            service_text = svc_match.group("svc").strip().rstrip(".!")
+            service_text = self._strip_non_service_booking_words(
+                svc_match.group("svc").strip().rstrip(".!")
+            )
         else:
             # fallback: remove common booking intent phrasing and known date/time
             # tokens to leave service-like text for catalog resolution.
@@ -411,12 +422,7 @@ class BookingConversationService:
                 normalized,
                 flags=re.IGNORECASE,
             )
-            service_text = re.sub(
-                r"\b(today|tomorrow|\d{4}-\d{2}-\d{2}|any time|any available time|morning|afternoon|evening|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))\b",
-                "",
-                service_text,
-                flags=re.IGNORECASE,
-            ).strip()
+            service_text = self._strip_non_service_booking_words(service_text)
 
         service_id = None
         service_name = None
@@ -441,6 +447,33 @@ class BookingConversationService:
             staff_text=None,
             ordinal_text=None,
         )
+
+    @staticmethod
+    def _strip_non_service_booking_words(value: str) -> str:
+        """Remove known date/time words while preserving likely service text."""
+
+        cleaned = re.sub(
+            r"\b(?:today|tomorrow|day after tomorrow|"
+            r"\d{4}-\d{2}-\d{2}|"
+            r"(?:on\s+)?(?:the\s+)?\d{1,2}(?:st|nd|rd|th)?"
+            r"(?:\s+(?:of\s+)?"
+            r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+            r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|"
+            r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))?|"
+            r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
+            r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|"
+            r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+            r"\s+\d{1,2}(?:st|nd|rd|th)?|"
+            r"(?:this|next)?\s*"
+            r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|"
+            r"morning|afternoon|evening|any time|any available time|any|"
+            r"at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm))\b",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"\b(?:on|in|the)\b", " ", cleaned, flags=re.IGNORECASE)
+        return " ".join(cleaned.split())
 
     def _validate_and_normalize_phone(self, raw: str, state: BookingFlowState) -> str:
         """Tenant-aware phone validation used at the conversational boundary.
@@ -1286,7 +1319,7 @@ class BookingConversationService:
                         "Do you prefer morning, afternoon, evening, or any available time?",
                         updated,
                     )
-            requested_date = self._parse_date(user_message)
+            requested_date = self._parse_date(user_message, allow_standalone_day=True)
             if requested_date is None:
                 if self._looks_like_date_attempt(user_message):
                     return self._clarification_response(

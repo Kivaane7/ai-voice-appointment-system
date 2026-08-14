@@ -962,6 +962,22 @@ def test_booking_collection_uses_structured_slots_and_does_not_infer_morning() -
         assert number_three.response == (
             "What date would you prefer for Initial Consultation?"
         )
+        with factory() as session:
+            selected_day = service.respond(
+                "17",
+                session=session,
+                thread_id=number_three_thread.thread_id,
+            )
+        assert selected_day.response == (
+            "Do you prefer morning, afternoon, evening, or any available time?"
+        )
+        snapshot = graph.get_state(
+            {"configurable": {"thread_id": number_three_thread.thread_id}}
+        )
+        selected_day_flow = BookingFlowState.model_validate(
+            snapshot.values["booking_flow"]
+        )
+        assert selected_day_flow.date_preference == date(2026, 8, 17)
 
         with factory() as session:
             date_without_service = service.respond(
@@ -1302,6 +1318,54 @@ def test_one_line_compound_booking_extracts_service_date_and_time() -> None:
         flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
         assert flow.service_name == "Initial Consultation"
         assert flow.date_preference == date(2026, 8, 11)
+        assert flow.time_preference == "morning"
+
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(
+                    delete(Organisation).where(Organisation.id == organisation_id)
+                )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_compound_typo_service_absolute_date_and_daypart_in_one_turn() -> None:
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(
+        settings=settings,
+        session_factory=factory,
+        today=date(2026, 8, 10),
+    )
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            turn = service.respond(
+                "I want to book an initial consultatnt on 17th august morning",
+                session=session,
+            )
+
+        assert "Which service" not in turn.response
+        assert "What date" not in turn.response
+        assert "Do you prefer morning" not in turn.response
+        assert (
+            "available appointment times" in turn.response
+            or "no morning slots" in turn.response.casefold()
+        )
+        snapshot = graph.get_state({"configurable": {"thread_id": turn.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.service_name == "Initial Consultation"
+        assert flow.date_preference == date(2026, 8, 17)
         assert flow.time_preference == "morning"
 
     finally:

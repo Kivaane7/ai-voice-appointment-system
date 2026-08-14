@@ -215,6 +215,9 @@ def test_control_knowledge_status_and_search_use_real_database() -> None:
     assert search.json()["fallback"] is False
     assert "Monday to Friday" in search.json()["answer"]
     assert search.json()["sources"][0]["title"] == "Hours"
+    assert search.json()["sources"][0]["category"] == "hours"
+    assert search.json()["sources"][0]["score"] > 0
+    assert search.json()["top_score"] > 0
 
 
 def test_control_knowledge_search_rejects_empty_question() -> None:

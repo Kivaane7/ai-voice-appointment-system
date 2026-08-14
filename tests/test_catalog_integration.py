@@ -90,6 +90,12 @@ def test_seed_is_idempotent_and_catalog_excludes_occupied_periods() -> None:
             fuzzy_service = catalog.resolve_service_for_booking(
                 "initial consultancy"
             )
+            typo_service = catalog.resolve_service_for_booking(
+                "initial consultatnt"
+            )
+            stt_service = catalog.resolve_service_for_booking(
+                "initial cnsultancy"
+            )
             staff = catalog.find_staff("Initial Consultation")
             slots = catalog.find_availability(
                 service_name="Initial Consultation",
@@ -103,6 +109,8 @@ def test_seed_is_idempotent_and_catalog_excludes_occupied_periods() -> None:
             "Initial Consultation",
         ]
         assert fuzzy_service.service_name == "Initial Consultation"
+        assert typo_service.service_name == "Initial Consultation"
+        assert stt_service.service_name == "Initial Consultation"
         with factory() as session:
             catalog = CatalogService(
                 session,

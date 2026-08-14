@@ -95,10 +95,27 @@ def lk_phone_policy(value: str) -> str:
         ("11th of August", date(2026, 8, 11)),
         ("August 11", date(2026, 8, 11)),
         ("August 11th", date(2026, 8, 11)),
+        ("17th August", date(2026, 8, 17)),
+        ("17 August", date(2026, 8, 17)),
+        ("August 17", date(2026, 8, 17)),
+        ("August 17th", date(2026, 8, 17)),
+        ("next Friday morning", date(2026, 8, 14)),
+        ("Monday afternoon", date(2026, 8, 17)),
+        ("tomorrow evening", date(2026, 8, 11)),
     ],
 )
 def test_natural_date_parser_uses_business_local_today(raw, expected) -> None:
     assert parse_natural_date(raw, today=date(2026, 8, 10)) == expected
+
+
+@pytest.mark.parametrize("raw", ["on the 17th", "the 17th", "17"])
+def test_standalone_day_resolves_only_when_date_stage_allows_it(raw) -> None:
+    assert parse_natural_date(raw, today=date(2026, 8, 14)) is None
+    assert parse_natural_date(
+        raw,
+        today=date(2026, 8, 14),
+        allow_standalone_day=True,
+    ) == date(2026, 8, 17)
 
 
 def test_natural_date_parser_rejects_past_iso_without_guessing() -> None:
