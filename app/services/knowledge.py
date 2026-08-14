@@ -32,6 +32,12 @@ _KNOWLEDGE_TERMS = re.compile(
     r"what does|describe|description)\b",
     re.IGNORECASE,
 )
+_UNKNOWN_BUSINESS_TERMS = re.compile(
+    r"\b(?:do|can)\s+you\s+(?:provide|offer|have|allow|support)\b.*"
+    r"\b(?:transport|airport|childcare|pet|pets?|passport|passports?|"
+    r"visa|visas?|wheelchair|refund|refunds?|discount|discounts?)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -238,7 +244,10 @@ class KnowledgeService:
         """Return whether this is informational and safe for knowledge."""
 
         normalized = " ".join(question.casefold().split())
-        if not _KNOWLEDGE_TERMS.search(normalized):
+        if (
+            not _KNOWLEDGE_TERMS.search(normalized)
+            and not _UNKNOWN_BUSINESS_TERMS.search(normalized)
+        ):
             return False
         if _TRANSACTIONAL_TERMS.search(normalized) and not re.search(
             r"\b(policy|price|pricing|cost|prepare|preparation|parking|location|"

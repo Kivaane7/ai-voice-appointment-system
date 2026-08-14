@@ -18,6 +18,8 @@ from app.db.models import (
     User,
 )
 from app.services.agent import ConversationAgentService
+from app.agent.booking import BookingFlowState
+from app.services.booking_conversation import BookingConversationService
 from app.services.knowledge import (
     DEMO_KNOWLEDGE_DOCUMENTS,
     KnowledgeRepository,
@@ -148,9 +150,15 @@ def test_unknown_and_unrelated_questions_use_safe_fallback() -> None:
         service = KnowledgeService(organisation_slug="techorin-demo")
 
         unknown = service.answer(session=session, question="Do you validate passports?")
+        transport = service.answer(
+            session=session,
+            question="Do you provide free airport transport?",
+        )
 
     assert unknown.fallback
     assert "verified business information" in unknown.answer
+    assert transport.fallback
+    assert "verified business information" in transport.answer
     assert not service.should_answer("who is vijay")
 
 
@@ -212,6 +220,125 @@ def test_knowledge_interruption_preserves_active_booking_workflow() -> None:
     assert "Main Demo Office" in result.response
     assert graph.calls[-1]["application_response"] == result.response
     assert "booking_flow" not in graph.calls[-1]
+
+
+def test_knowledge_interruption_restates_booking_name_stage() -> None:
+    Session = _session_factory()
+    graph = EchoGraph(
+        {
+            "booking_flow": {
+                "active": True,
+                "service_id": 1,
+                "service_name": "Initial Consultation",
+                "date_preference": "2026-08-11",
+                "time_preference": "evening",
+                "displayed_options": [{"ordinal": 1}],
+                "selected_slot": {"staff_name": "Asha Perera"},
+                "customer_name": None,
+                "customer_phone": None,
+            }
+        }
+    )
+    with Session() as session:
+        _seed(session)
+        conversation = AIConversation(id=1, thread_id="thread-a", status="active")
+        session.add(conversation)
+        session.commit()
+        service = ConversationAgentService(
+            graph=graph,
+            provider="test",
+            model_name="deterministic",
+            knowledge_service=KnowledgeService(organisation_slug="techorin-demo"),
+        )
+
+        result = service.respond(
+            "Do you have parking?",
+            session=session,
+            thread_id="thread-a",
+        )
+
+    assert "visitor parking" in result.response
+    assert "What name should I use for this appointment?" in result.response
+    assert graph.calls[-1]["application_response"] == result.response
+    assert "booking_flow" not in graph.calls[-1]
+
+
+def test_knowledge_interruption_restates_booking_phone_stage() -> None:
+    Session = _session_factory()
+    graph = EchoGraph(
+        {
+            "booking_flow": {
+                "active": True,
+                "service_id": 1,
+                "service_name": "Initial Consultation",
+                "date_preference": "2026-08-11",
+                "time_preference": "evening",
+                "displayed_options": [{"ordinal": 1}],
+                "selected_slot": {"staff_name": "Asha Perera"},
+                "customer_name": "Kivaane",
+                "customer_phone": None,
+            }
+        }
+    )
+    with Session() as session:
+        _seed(session)
+        conversation = AIConversation(id=1, thread_id="thread-a", status="active")
+        session.add(conversation)
+        session.commit()
+        service = ConversationAgentService(
+            graph=graph,
+            provider="test",
+            model_name="deterministic",
+            knowledge_service=KnowledgeService(organisation_slug="techorin-demo"),
+        )
+
+        result = service.respond(
+            "What are your opening hours?",
+            session=session,
+            thread_id="thread-a",
+        )
+
+    assert "Monday to Friday" in result.response
+    assert "What phone number should I use for the booking?" in result.response
+    assert graph.calls[-1]["application_response"] == result.response
+
+
+def test_service_description_uses_knowledge_but_service_catalog_still_defers() -> None:
+    Session = _session_factory()
+    graph = EchoGraph()
+    with Session() as session:
+        _seed(session)
+        service = ConversationAgentService(
+            graph=graph,
+            provider="test",
+            model_name="deterministic",
+            knowledge_service=KnowledgeService(organisation_slug="techorin-demo"),
+        )
+
+        description = service.respond(
+            "What does Initial Consultation include?",
+            session=session,
+        )
+        catalog = service.respond("What services do you have?", session=session)
+
+    assert "60 minute first discussion" in description.response
+    assert catalog.response == "model fallback"
+
+
+def test_compound_name_and_phone_keeps_only_customer_name() -> None:
+    service = BookingConversationService(
+        organisation_slug="techorin-demo",
+        business_timezone="Asia/Colombo",
+        demo_phone_region="LK",
+    )
+
+    name, phone = service._extract_customer_name_and_phone(
+        "Kivaane and my contact number is 0768799746",
+        BookingFlowState.new_conversation(),
+    )
+
+    assert name == "Kivaane"
+    assert phone == "+94768799746"
 
 
 def test_knowledge_stats_report_documents_chunks_and_categories() -> None:

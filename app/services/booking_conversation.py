@@ -561,6 +561,13 @@ class BookingConversationService:
                 name_text = (
                     message[: phone_match.start()] + " " + message[phone_match.end() :]
                 )
+                name_text = re.sub(
+                    r"\b(?:and\s+)?(?:my\s+)?(?:contact\s+number|phone\s+number|"
+                    r"phone|number|contact)\s*(?:is|:)?\s*$",
+                    "",
+                    name_text,
+                    flags=re.IGNORECASE,
+                )
             except (CustomerInputError, ValueError):
                 phone = None
         name_text = name_text.strip(" ,.-")

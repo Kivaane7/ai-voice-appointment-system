@@ -355,15 +355,47 @@ class ConversationAgentService:
         *,
         session: Session,
         message: str,
+        snapshot_values: dict[str, object] | None = None,
     ) -> str | None:
         if self._knowledge_service is None:
             return None
         if not self._knowledge_service.should_answer(message):
             return None
-        return self._knowledge_service.answer(
+        answer = self._knowledge_service.answer(
             session=session,
             question=message,
         ).answer
+        pending_prompt = self._pending_workflow_prompt(snapshot_values or {})
+        if pending_prompt is None:
+            return answer
+        return f"{answer}\n\n{pending_prompt}"
+
+    @staticmethod
+    def _pending_workflow_prompt(snapshot_values: dict[str, object]) -> str | None:
+        booking_flow = snapshot_values.get("booking_flow")
+        if isinstance(booking_flow, dict) and booking_flow.get("active"):
+            service_name = booking_flow.get("service_name")
+            if booking_flow.get("service_id") is None:
+                return "Which service would you like to book?"
+            if booking_flow.get("date_preference") is None:
+                service_text = f" for {service_name}" if service_name else ""
+                return f"What date would you prefer{service_text}?"
+            if booking_flow.get("time_preference") is None or not booking_flow.get(
+                "displayed_options"
+            ):
+                return "Do you prefer morning, afternoon, evening, or any available time?"
+            if booking_flow.get("selected_slot") is None:
+                return "Please choose one of the displayed appointment options."
+            if booking_flow.get("customer_name") is None:
+                return "What name should I use for this appointment?"
+            if booking_flow.get("customer_phone") is None:
+                return "What phone number should I use for the booking?"
+            if booking_flow.get("confirmation_state") == "pending_confirmation":
+                return (
+                    "Please say 'confirm booking' if you would like me to create "
+                    "this appointment, or tell me what you would like to change."
+                )
+        return None
 
     @staticmethod
     def _completed_followup_response(
@@ -830,6 +862,7 @@ class ConversationAgentService:
                 knowledge_response = self._knowledge_response(
                     session=session,
                     message=user_message,
+                    snapshot_values=snapshot_values,
                 )
                 deterministic_response = (
                     self._conflicting_mutation_response(user_message)
