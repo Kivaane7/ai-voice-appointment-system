@@ -27,6 +27,7 @@ from app.services.booking_conversation import BookingConversationService
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.display_formatting import friendly_date, friendly_time
+from app.services.handoff import HumanHandoffService
 from app.services.knowledge import KnowledgeService
 from app.services.rescheduling_conversation import RescheduleConversationService
 
@@ -78,6 +79,7 @@ class ConversationAgentService:
         booking_conversation: BookingConversationService | None = None,
         cancellation_conversation: CancellationConversationService | None = None,
         knowledge_service: KnowledgeService | None = None,
+        handoff_service: HumanHandoffService | None = None,
         reschedule_conversation: RescheduleConversationService | None = None,
     ) -> None:
         self._graph = graph
@@ -86,6 +88,7 @@ class ConversationAgentService:
         self._booking_conversation = booking_conversation
         self._cancellation_conversation = cancellation_conversation
         self._knowledge_service = knowledge_service
+        self._handoff_service = handoff_service
         self._reschedule_conversation = reschedule_conversation
 
     @staticmethod
@@ -306,17 +309,45 @@ class ConversationAgentService:
 
     @staticmethod
     def _human_handoff_response(message: str) -> str | None:
-        normalized = " ".join(message.casefold().strip(" .!?").split())
-        if not re.search(
-            r"\b(speak|talk)\s+to\s+(?:a\s+)?(?:person|human|someone|receptionist)\b"
-            r"|\b(?:human|real person|front desk|receptionist)\b",
-            normalized,
-        ):
+        if not HumanHandoffService.is_explicit_request(message):
             return None
         return (
             "I can't transfer you to a person from this demo chat yet. "
-            "I can keep helping here with services, availability, booking, "
-            "cancellation, or rescheduling."
+            "I can request assistance from a member of the team, but I can't "
+            "promise an immediate live transfer."
+        )
+
+    def _durable_human_handoff_response(
+        self,
+        *,
+        session: Session,
+        conversation: AIConversation,
+        message: str,
+    ) -> str | None:
+        if not HumanHandoffService.is_explicit_request(message):
+            return None
+        if self._handoff_service is None:
+            return (
+                "I can't transfer you to a person from this demo chat yet. "
+                "I can keep helping here with services, availability, booking, "
+                "cancellation, or rescheduling."
+            )
+        result = self._handoff_service.request_handoff(
+            session=session,
+            conversation_id=conversation.id,
+            thread_id=conversation.thread_id,
+            channel="CHAT",
+            reason="CUSTOMER_REQUESTED_HUMAN",
+            context_summary=message,
+        )
+        prefix = (
+            "I've requested assistance from a member of the team."
+            if result.created
+            else "Your request for human assistance is already in the queue."
+        )
+        return (
+            f"{prefix} I can't promise an immediate live transfer here, "
+            "but the request is now available for an operator to review."
         )
 
     def _knowledge_response(
@@ -802,7 +833,11 @@ class ConversationAgentService:
                 )
                 deterministic_response = (
                     self._conflicting_mutation_response(user_message)
-                    or self._human_handoff_response(user_message)
+                    or self._durable_human_handoff_response(
+                        session=session,
+                        conversation=conversation,
+                        message=user_message,
+                    )
                     or (
                         self._short_greeting_response(user_message)
                         if not include_introduction

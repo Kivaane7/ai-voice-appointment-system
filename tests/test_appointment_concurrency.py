@@ -285,7 +285,7 @@ def test_migration_upgrade_reaches_current_head(booking_database) -> None:
 
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT version_num FROM alembic_version")) == (
-            "c4e5f6a7b8c9"
+            "d5e6f7a8b9c0"
         )
         assert "appointments" in inspect(connection).get_table_names()
 
