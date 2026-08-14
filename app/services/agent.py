@@ -361,14 +361,34 @@ class ConversationAgentService:
             return None
         if not self._knowledge_service.should_answer(message):
             return None
-        answer = self._knowledge_service.answer(
-            session=session,
-            question=message,
-        ).answer
+        answer = self._customer_knowledge_answer(
+            self._knowledge_service.answer(
+                session=session,
+                question=message,
+            ).answer
+        )
         pending_prompt = self._pending_workflow_prompt(snapshot_values or {})
         if pending_prompt is None:
             return answer
         return f"{answer}\n\n{pending_prompt}"
+
+    @staticmethod
+    def _customer_knowledge_answer(answer: str) -> str:
+        """Remove retrieval/debug wording from ordinary customer chat answers."""
+
+        lines = [
+            line
+            for line in answer.splitlines()
+            if not line.strip().casefold().startswith("source:")
+        ]
+        natural = "\n".join(lines).strip()
+        natural = re.sub(
+            r"\bDemonstration knowledge:\s*",
+            "",
+            natural,
+            flags=re.IGNORECASE,
+        ).strip()
+        return natural[:1].upper() + natural[1:] if natural else answer
 
     @staticmethod
     def _pending_workflow_prompt(snapshot_values: dict[str, object]) -> str | None:
@@ -486,6 +506,34 @@ class ConversationAgentService:
                 mode="json"
             ),
         }
+
+    @staticmethod
+    def _explicit_operation_intent(normalized_message: str) -> str | None:
+        """Return the explicit controlled operation requested by the user."""
+
+        if re.search(r"\bapt-[a-z0-9]{4,28}\b", normalized_message) and re.search(
+            r"\b(status|confirmed|confirm|active|scheduled|check|whether)\b",
+            normalized_message,
+        ):
+            return "VIEW"
+        if re.search(
+            r"\b(view|show|see|list|check|find)\b.*\b(my\s+)?appointments?\b",
+            normalized_message,
+        ):
+            return "VIEW"
+        if re.search(r"\b(cancel|cancellation)\b", normalized_message):
+            return "CANCEL"
+        if re.search(
+            r"\b(reschedule|rescheduling|move)\b",
+            normalized_message,
+        ) or re.search(r"\bchange\b.*\bappointment\b", normalized_message):
+            return "RESCHEDULE"
+        if re.search(
+            r"\b(book|booking|schedule|make)\b.*\bappointments?\b",
+            normalized_message,
+        ):
+            return "BOOK"
+        return None
 
     @staticmethod
     def _is_abandon_intent(message: str) -> bool:
@@ -927,6 +975,9 @@ class ConversationAgentService:
                         "cancel",
                         normalized_message,
                     )
+                    explicit_operation = self._explicit_operation_intent(
+                        normalized_message
+                    )
                     view_operation_requested = bool(
                         view_candidates
                         and view_phone
@@ -946,6 +997,11 @@ class ConversationAgentService:
                         isinstance(active_cancellation_state, dict)
                         and bool(active_cancellation_state.get("active"))
                     )
+                    active_reschedule_state = snapshot_values.get("reschedule_flow")
+                    reschedule_is_active = (
+                        isinstance(active_reschedule_state, dict)
+                        and bool(active_reschedule_state.get("active"))
+                    )
                     view_reschedule_state = (
                         {
                             "active": True,
@@ -961,7 +1017,12 @@ class ConversationAgentService:
                                 normalized_message,
                             )
                         )
-                        else snapshot_values.get("reschedule_flow")
+                        else (
+                            None
+                            if explicit_operation == "RESCHEDULE"
+                            and not reschedule_is_active
+                            else snapshot_values.get("reschedule_flow")
+                        )
                     )
                     view_cancellation_state = (
                         {
@@ -972,17 +1033,28 @@ class ConversationAgentService:
                         if view_candidates
                         and view_phone
                         and re.search(r"\b(cancel|cancellation)\b", normalized_message)
-                        else snapshot_values.get("cancellation_flow")
+                        else (
+                            None
+                            if explicit_operation == "CANCEL"
+                            else snapshot_values.get("cancellation_flow")
+                        )
                     )
                     view_appointments_turn = (
                         self._cancellation_conversation.process_view_appointments(
                             session=session,
                             user_message=user_message,
-                            current_state=snapshot_values.get("view_appointments_flow"),
+                            current_state=(
+                                None
+                                if explicit_operation == "VIEW"
+                                else snapshot_values.get("view_appointments_flow")
+                            ),
                         )
                         if self._cancellation_conversation is not None
                         and not view_operation_requested
-                        and not cancellation_is_active
+                        and (
+                            not cancellation_is_active
+                            or explicit_operation == "VIEW"
+                        )
                         else None
                     )
                     cancellation_turn = (
@@ -994,6 +1066,7 @@ class ConversationAgentService:
                         )
                         if self._cancellation_conversation is not None
                         and view_appointments_turn is None
+                        and explicit_operation != "RESCHEDULE"
                         and (
                             cancellation_is_active
                             or re.search(
@@ -1013,6 +1086,7 @@ class ConversationAgentService:
                         if self._reschedule_conversation is not None
                         and cancellation_turn is None
                         and view_appointments_turn is None
+                        and explicit_operation != "CANCEL"
                         else None
                     )
                     booking_turn = (

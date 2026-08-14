@@ -99,6 +99,13 @@ class CancellationConversationService:
                 normalized,
             )
             or re.fullmatch(r"(?:all\s+)?my\s+appointments?", normalized)
+            or (
+                re.search(r"\bapt-[a-z0-9]{4,28}\b", normalized)
+                and re.search(
+                    r"\b(status|confirmed|confirm|active|scheduled|check|whether)\b",
+                    normalized,
+                )
+            )
         )
 
     @staticmethod

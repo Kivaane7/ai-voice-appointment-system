@@ -26,6 +26,7 @@ from app.services.knowledge import (
     KnowledgeSeedDocument,
     KnowledgeService,
 )
+from app.services.customer_input import CustomerInputError
 
 
 class EchoGraph:
@@ -186,6 +187,8 @@ def test_conversation_agent_uses_knowledge_without_model_fallback() -> None:
         result = service.respond("Do you have parking?", session=session)
 
     assert "visitor parking" in result.response
+    assert "Demonstration knowledge:" not in result.response
+    assert "Source:" not in result.response
     assert graph.calls[-1]["application_response"] == result.response
 
 
@@ -339,6 +342,22 @@ def test_compound_name_and_phone_keeps_only_customer_name() -> None:
 
     assert name == "Kivaane"
     assert phone == "+94768799746"
+
+
+def test_customer_name_wrappers_are_removed_without_damaging_real_names() -> None:
+    assert BookingConversationService._customer_name("name kivaane") == "Kivaane"
+    assert BookingConversationService._customer_name("my name is Kivaane") == "Kivaane"
+    assert BookingConversationService._customer_name("I'm Kivaane") == "Kivaane"
+    assert BookingConversationService._customer_name("use Kivaane") == "Kivaane"
+    assert BookingConversationService._customer_name("Kivaane please") == "Kivaane"
+    assert BookingConversationService._customer_name("Mary Anne Silva") == "Mary Anne Silva"
+    assert BookingConversationService._customer_name("Anne Marie Perera") == "Anne Marie Perera"
+    try:
+        BookingConversationService._customer_name("Do you have parking?")
+    except CustomerInputError:
+        pass
+    else:  # pragma: no cover - explicit failure path
+        raise AssertionError("FAQ text must not be accepted as a customer name")
 
 
 def test_knowledge_stats_report_documents_chunks_and_categories() -> None:

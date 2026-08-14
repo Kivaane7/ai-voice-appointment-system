@@ -311,6 +311,8 @@ class BookingConversationService:
         normalized = " ".join(message.casefold().strip(" .!?").split())
         return bool(
             re.search(r"\b(?:available|any)\s+times?\b", normalized)
+            or re.search(r"\bappointments?\b.*\bavailable\b", normalized)
+            or re.search(r"\bavailable\b.*\bappointments?\b", normalized)
             or re.search(r"\btell me\b.*\bavailable\s+time\b", normalized)
             or re.search(r"\bshow\b.*\btimes?\b", normalized)
             or re.search(r"\banything available\b", normalized)
@@ -470,22 +472,36 @@ class BookingConversationService:
 
     @staticmethod
     def _customer_name(message: str) -> str:
+        if re.search(
+            r"\?\s*$|^\s*(?:do|does|what|where|when|who|why|how|can)\b",
+            message,
+            flags=re.IGNORECASE,
+        ):
+            raise CustomerInputError("Customer name is required.")
+        wrapper_match = re.search(
+            r"^\s*(?:my name is|i am|i'm|it is|it's|name|use)\s+",
+            message,
+            flags=re.IGNORECASE,
+        )
         normalized = re.sub(
-            r"^\s*(?:my name is|i am|i'm|use)\s+",
+            r"^\s*(?:my name is|i am|i'm|it is|it's|name|use)\s+",
             "",
             message,
             flags=re.IGNORECASE,
         )
         normalized = re.sub(
-            r"\s+instead\s*$",
+            r"\s+(?:instead|please)\s*$",
             "",
             normalized,
             flags=re.IGNORECASE,
         )
-        return parse_customer_name_field(
+        parsed = parse_customer_name_field(
             normalized.rstrip(".!"),
             normalize_customer_name,
         )
+        if wrapper_match is not None and parsed == parsed.casefold():
+            return parsed.title()
+        return parsed
 
     @staticmethod
     def _confirmed_customer_name(message: str) -> str:
@@ -1005,6 +1021,8 @@ class BookingConversationService:
             if (
                 not state.active
                 and not self._is_booking_intent(user_message)
+                and not self._is_available_times_request(user_message)
+                and not self._is_available_dates_request(user_message)
                 and not verb_match
                 and facts.service_id is None
             ):

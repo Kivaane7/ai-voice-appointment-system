@@ -287,7 +287,7 @@ def test_completed_reschedule_then_cancel_phone_routing(routing_database) -> Non
         c1 = service.respond("I WANT TO CANCEL MY APPOINTMENTS", session=session, thread_id=tid)
         assert "appointment reference or the phone number" in c1.response
 
-        # Phone number → MUST NOT be treated as availability slot selection
+        # Phone number must not be treated as availability slot selection.
         c2 = service.respond(SEEDED_CUSTOMER_PHONE, session=session, thread_id=tid)
         assert "I do not have a current displayed availability list" not in c2.response
         assert (
@@ -296,6 +296,65 @@ def test_completed_reschedule_then_cancel_phone_routing(routing_database) -> Non
             or "reference" in c2.response.casefold()
             or "couldn't find" in c2.response.casefold()
         )
+
+
+def test_availability_workflow_switches_to_explicit_status_lookup(routing_database) -> None:
+    settings, _, factory = routing_database
+    graph, service = build_full_agent(settings, factory)
+
+    with factory() as session:
+        availability = service.respond("What appointments are available tomorrow?", session=session)
+        status = service.respond(
+            "Is appointment APT-12345 confirmed?",
+            session=session,
+            thread_id=availability.thread_id,
+        )
+
+    snapshot = graph.get_state({"configurable": {"thread_id": availability.thread_id}})
+    assert "Which service" in availability.response
+    assert status.response == "What phone number was used for the appointment?"
+    assert snapshot.values["view_appointments_flow"]["active"] is True
+    assert snapshot.values["booking_flow"]["active"] is False
+
+
+def test_booking_workflow_switches_to_explicit_cancel(routing_database) -> None:
+    settings, _, factory = routing_database
+    graph, service = build_full_agent(settings, factory)
+
+    with factory() as session:
+        booking = service.respond("I want to book an appointment", session=session)
+        cancel = service.respond(
+            "Actually cancel my existing appointment",
+            session=session,
+            thread_id=booking.thread_id,
+        )
+
+    snapshot = graph.get_state({"configurable": {"thread_id": booking.thread_id}})
+    assert booking.response == "Which service would you like to book?"
+    assert "appointment reference or the phone number" in cancel.response
+    assert snapshot.values["booking_flow"]["active"] is False
+    assert snapshot.values["cancellation_flow"]["active"] is True
+
+
+def test_cancel_workflow_switches_to_explicit_reschedule(routing_database) -> None:
+    settings, _, factory = routing_database
+    graph, service = build_full_agent(settings, factory)
+
+    with factory() as session:
+        cancel = service.respond("Cancel my appointment", session=session)
+        reschedule = service.respond(
+            "I want to reschedule it instead",
+            session=session,
+            thread_id=cancel.thread_id,
+        )
+
+    snapshot = graph.get_state({"configurable": {"thread_id": cancel.thread_id}})
+    assert "appointment reference or the phone number" in cancel.response
+    assert "appointment reference or the phone number" in reschedule.response
+    assert snapshot.values["cancellation_flow"]["active"] is False
+    assert snapshot.values["reschedule_flow"]["active"] is True
+
+        # Phone number → MUST NOT be treated as availability slot selection
 
 
 def test_completed_reschedule_immediate_cancel(routing_database) -> None:
