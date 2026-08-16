@@ -402,6 +402,20 @@ def test_webrtc_connection_metadata_is_telephony_ready_without_database_table() 
     assert metadata.called_number is None
 
 
+def test_webrtc_route_emits_microphone_audio_path_diagnostics() -> None:
+    """Server WebRTC route must expose audio-track/frame proof for manual smoke tests."""
+
+    source = open("app/api/routes/voice.py", encoding="utf-8").read()
+
+    assert "webrtc_audio_track_received" in source
+    assert "webrtc_first_audio_frame_received" in source
+    assert "webrtc_audio_track_ended" in source
+    assert 'send_webrtc_audio_status("audio_track_received")' in source
+    assert '"first_audio_frame_received"' in source
+    assert '"audio_frames_received"' in source
+    assert '"audio_track_ended"' in source
+
+
 def test_no_booking_logic_is_duplicated_in_voice_session_service() -> None:
     import app.voice.session as voice_session_module
 

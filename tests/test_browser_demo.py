@@ -117,6 +117,47 @@ def test_demo_js_real_web_call_prefers_webrtc_with_websocket_fallback() -> None:
         assert 'params.get("voiceTransport") === "websocket"' in js_text
 
 
+def test_demo_js_real_web_call_surfaces_connection_and_audio_diagnostics() -> None:
+    """WebRTC Web Call must not sit in silent CONNECTING without media proof."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "realtimeStartInProgress" in js_text
+        assert "realtimeDataChannel.onopen" in js_text
+        assert "onconnectionstatechange" in js_text
+        assert "oniceconnectionstatechange" in js_text
+        assert "No microphone audio track was provided by the browser." in js_text
+        assert "Microphone audio track is not live." in js_text
+        assert "audio_track_received" in js_text
+        assert "first_audio_frame_received" in js_text
+        assert "audio_frames_received" in js_text
+        assert "audio_track_ended" in js_text
+
+
+def test_demo_js_browser_voice_fallback_reports_capture_failures() -> None:
+    """Browser SpeechRecognition fallback must expose no-speech/capture/network failures."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        error_handler = js_text.split("instance.onerror = function")[1].split("};")[0]
+        restart_handler = js_text.split("recognition.start(); } catch (err)")[1].split(
+            "}"
+        )[0]
+        assert 'event.error === "no-speech"' in error_handler
+        assert "No speech detected" in error_handler
+        assert 'event.error === "audio-capture"' in error_handler
+        assert "Microphone unavailable" in error_handler
+        assert 'event.error === "network"' in error_handler
+        assert "Browser speech service unavailable" in error_handler
+        assert "Speech recognition restart failed:" in restart_handler
+
+
 def test_demo_js_real_web_call_plays_server_audio_without_speechsynthesis() -> None:
     """The real Web Call path plays server PCM chunks, not browser speech synthesis."""
 

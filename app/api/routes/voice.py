@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamError
 
 router = APIRouter(prefix="/voice", tags=["voice"])
+logger = logging.getLogger(__name__)
 
 
 class VoiceRealtimeClientEvent(BaseModel):
@@ -348,6 +350,23 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                 )
             )
 
+    async def send_webrtc_audio_status(
+        status: str,
+        *,
+        audio_frames_received: int | None = None,
+    ) -> None:
+        payload: dict[str, object] = {"status": status}
+        if audio_frames_received is not None:
+            payload["audio_frames_received"] = audio_frames_received
+        await transport.send_event(
+            VoiceEvent(
+                type=VoiceEventType.SESSION_UPDATED,
+                voice_session_id=voice_state.voice_session_id,
+                thread_id=voice_state.thread_id,
+                payload=payload,
+            )
+        )
+
     @transport._data_channel.on("open")
     def on_data_channel_open() -> None:
         asyncio.create_task(send_initial_events())
@@ -415,13 +434,40 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
     def on_track(track) -> None:
         if track.kind != "audio":
             return
+        logger.info(
+            "webrtc_audio_track_received",
+            extra={
+                "voice_session_id": voice_state.voice_session_id,
+                "transport_connection_id": metadata.transport_connection_id,
+            },
+        )
+        asyncio.create_task(send_webrtc_audio_status("audio_track_received"))
 
         async def read_audio() -> None:
             nonlocal audio_sequence
+            first_frame_seen = False
             try:
                 while True:
                     frame = await track.recv()
                     audio_sequence += 1
+                    if not first_frame_seen:
+                        first_frame_seen = True
+                        logger.info(
+                            "webrtc_first_audio_frame_received",
+                            extra={
+                                "voice_session_id": voice_state.voice_session_id,
+                                "transport_connection_id": metadata.transport_connection_id,
+                            },
+                        )
+                        await send_webrtc_audio_status(
+                            "first_audio_frame_received",
+                            audio_frames_received=audio_sequence,
+                        )
+                    elif audio_sequence % 50 == 0:
+                        await send_webrtc_audio_status(
+                            "audio_frames_received",
+                            audio_frames_received=audio_sequence,
+                        )
                     internal = WebRTCAudioNormalizer.to_internal_frame(
                         frame,
                         sequence=audio_sequence,
@@ -434,6 +480,18 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                     )
                     await _emit_transport_events(transport, events)
             except (MediaStreamError, asyncio.CancelledError):
+                logger.info(
+                    "webrtc_audio_track_ended",
+                    extra={
+                        "voice_session_id": voice_state.voice_session_id,
+                        "transport_connection_id": metadata.transport_connection_id,
+                        "audio_frames_received": audio_sequence,
+                    },
+                )
+                await send_webrtc_audio_status(
+                    "audio_track_ended",
+                    audio_frames_received=audio_sequence,
+                )
                 return
             except Exception as exc:
                 if transport._data_channel.readyState == "open":

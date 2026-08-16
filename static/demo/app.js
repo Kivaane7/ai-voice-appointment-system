@@ -44,6 +44,7 @@
   let realtimeSequence = 0;
   let realtimeActive = false;
   let realtimeTransport = null; // "webrtc" | "websocket" | null
+  let realtimeStartInProgress = false;
   let currentAudioGenerationId = null;
   let queuedAudioSources = [];
 
@@ -547,6 +548,14 @@
 
   function attachRealtimeDataChannel(channel) {
     realtimeDataChannel = channel;
+    realtimeDataChannel.onopen = function () {
+      if (realtimeTransport === "webrtc") {
+        isListening = true;
+        manualListening = true;
+        setVoiceOrbState("listening", "Listening\u2026", "Web Call connected. Speak naturally.");
+        showVoiceControls("listening");
+      }
+    };
     realtimeDataChannel.onmessage = function (message) {
       try { handleRealtimeVoiceEvent(JSON.parse(message.data)); } catch (err) {
         console.warn("Realtime voice event error:", err);
@@ -563,10 +572,17 @@
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.RTCPeerConnection) {
       return false;
     }
+    if (realtimeStartInProgress) return true;
+    if (realtimeActive || realtimePeerConnection || realtimeSocket) {
+      stopRealtimeWebCall();
+    }
+    realtimeStartInProgress = true;
     clearMicrophonePermissionWarning();
     stopRealtimePlaybackForGeneration();
     realtimeActive = true;
     realtimeTransport = "webrtc";
+    setVoiceOrbState("connecting", "Connecting\u2026", "Requesting microphone permission.");
+    showVoiceControls("listening");
     realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         channelCount: 1,
@@ -575,6 +591,11 @@
         autoGainControl: true,
       },
     });
+    const microphoneTracks = realtimeMediaStream.getAudioTracks();
+    if (!microphoneTracks.length) {
+      realtimeStartInProgress = false;
+      throw new Error("No microphone audio track was provided by the browser.");
+    }
     realtimePeerConnection = new RTCPeerConnection();
     realtimePeerConnection.ondatachannel = function (event) {
       attachRealtimeDataChannel(event.channel);
@@ -590,12 +611,31 @@
     };
     realtimePeerConnection.onconnectionstatechange = function () {
       if (!realtimePeerConnection) return;
-      if (["failed", "closed", "disconnected"].includes(realtimePeerConnection.connectionState)) {
+      if (realtimePeerConnection.connectionState === "connected") {
+        isListening = true;
+        manualListening = true;
+        setVoiceOrbState("listening", "Listening\u2026", "Web Call connected. Speak naturally.");
+        showVoiceControls("listening");
+      } else if (realtimePeerConnection.connectionState === "connecting") {
+        setVoiceOrbState("connecting", "Connecting\u2026", "Establishing the Web Call media path.");
+      } else if (["failed", "closed", "disconnected"].includes(realtimePeerConnection.connectionState)) {
         realtimeActive = false;
         setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
       }
     };
-    realtimeMediaStream.getAudioTracks().forEach(function (track) {
+    realtimePeerConnection.oniceconnectionstatechange = function () {
+      if (!realtimePeerConnection) return;
+      if (realtimePeerConnection.iceConnectionState === "connected" || realtimePeerConnection.iceConnectionState === "completed") {
+        setVoiceOrbState("listening", "Listening\u2026", "Microphone media path is connected.");
+      } else if (realtimePeerConnection.iceConnectionState === "failed") {
+        setVoiceOrbState("error", "Voice connection failed", "The browser could not establish the Web Call media path.");
+      }
+    };
+    microphoneTracks.forEach(function (track) {
+      if (track.readyState !== "live") {
+        realtimeStartInProgress = false;
+        throw new Error("Microphone audio track is not live.");
+      }
       realtimePeerConnection.addTrack(track, realtimeMediaStream);
     });
 
@@ -626,7 +666,8 @@
     });
     isListening = true;
     manualListening = true;
-    setVoiceOrbState("connecting", "Connectingâ€¦", "Starting WebRTC Web Call.");
+    realtimeStartInProgress = false;
+    setVoiceOrbState("connecting", "Connecting\u2026", "Waiting for Web Call media and event channels.");
     showVoiceControls("listening");
     return true;
   }
@@ -717,6 +758,18 @@
       }
       setVoiceOrbState("listening", "Listening…", "Speak naturally. Server VAD is listening.");
       showVoiceControls("listening");
+    } else if (event.type === "session.updated") {
+      if (event.status === "prepared") {
+        setVoiceOrbState("listening", "Listening\u2026", "Speech stack is ready. Speak naturally.");
+      } else if (event.status === "audio_track_received") {
+        setVoiceOrbState("listening", "Microphone connected", "Server received the browser audio track.");
+      } else if (event.status === "first_audio_frame_received") {
+        setVoiceOrbState("listening", "Listening\u2026", "Server is receiving live microphone audio.");
+      } else if (event.status === "audio_frames_received") {
+        setVoiceOrbState("listening", "Listening\u2026", "Server audio frame count: " + String(event.audio_frames_received || ""));
+      } else if (event.status === "audio_track_ended") {
+        setVoiceOrbState("idle", "Microphone stopped", "Click Web call to reconnect.");
+      }
     } else if (event.type === "speech_started") {
       stopRealtimePlaybackForGeneration(currentAudioGenerationId);
       setVoiceOrbState("listening", "Listening…", "I hear you. Keep speaking.");
@@ -827,6 +880,7 @@
   }
 
   function stopRealtimeWebCall() {
+    realtimeStartInProgress = false;
     realtimeActive = false;
     realtimeTransport = null;
     isListening = false;
@@ -965,6 +1019,21 @@
         setStatus("error", "Mic Blocked");
         setVoiceOrbState("idle", "Microphone blocked", "Allow microphone permission in your browser, or use Chat.");
         showVoiceControls("idle");
+      } else if (event.error === "no-speech") {
+        setStatus("ready", "No speech");
+        setVoiceOrbState("listening", "No speech detected", "I did not hear words yet. Try speaking closer to the microphone.");
+      } else if (event.error === "audio-capture") {
+        manualListening = false;
+        clearVoiceTimers();
+        setStatus("error", "Mic Error");
+        setVoiceOrbState("error", "Microphone unavailable", "Your browser could not capture microphone audio. Check the selected input device.");
+        showVoiceControls("idle");
+      } else if (event.error === "network") {
+        manualListening = false;
+        clearVoiceTimers();
+        setStatus("error", "Voice Network Error");
+        setVoiceOrbState("error", "Browser speech service unavailable", "Use Chat or Web Call while the browser speech service is unavailable.");
+        showVoiceControls("idle");
       } else if (event.error !== "no-speech") {
         setStatus("ready", "Ready");
         setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
@@ -983,7 +1052,14 @@
       if (manualListening && !isSending) {
         voiceRestartTimer = setTimeout(function () {
           if (recognition && manualListening && !isListening && !isSending) {
-            try { recognition.start(); } catch (_) {}
+            try { recognition.start(); } catch (err) {
+              manualListening = false;
+              clearVoiceTimers();
+              console.warn("Speech recognition restart failed:", err);
+              setStatus("error", "Voice Restart Failed");
+              setVoiceOrbState("error", "Microphone restart failed", "Click Start Speaking again or use Chat.");
+              showVoiceControls("idle");
+            }
           }
         }, 250);
       }
