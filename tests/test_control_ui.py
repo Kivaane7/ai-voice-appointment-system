@@ -434,3 +434,27 @@ def test_control_dashboard_js_uses_clean_placeholders_and_hides_resolved_actions
     assert "\\u2014" in js
     assert 'item.status === "RESOLVED"' in js
     assert "Resolved \\u2014 no further actions." in js
+
+
+def test_control_dashboard_navigation_and_streamlined_layout() -> None:
+    html = Path("static/control/index.html").read_text(encoding="utf-8")
+    css = Path("static/control/style.css").read_text(encoding="utf-8")
+    js = Path("static/control/app.js").read_text(encoding="utf-8")
+
+    # Section navigation
+    assert 'class="nav-bar"' in html
+    assert 'href="#section-overview"' in html
+    assert 'href="#section-conversations"' in html
+    assert 'href="#section-issues"' in html
+    assert 'href="#section-knowledge"' in html
+    assert 'href="#section-handoffs"' in html
+    assert 'href="#section-automation"' in html
+    assert 'href="#section-calendar"' in html
+
+    # Streamlined compact layout
+    assert 'id="btn-toggle-conversations"' in html
+    assert 'scrollable-list' in html
+    assert 'align-items: start;' in css
+    assert 'scroll-behavior: smooth;' in css
+    assert 'isConversationsExpanded' in js
+    assert 'items.slice(0, 5)' in js

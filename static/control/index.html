@@ -26,8 +26,18 @@
         </div>
       </header>
 
+      <nav class="nav-bar" aria-label="Dashboard Sections">
+        <a href="#section-overview" class="nav-link">Overview</a>
+        <a href="#section-conversations" class="nav-link">Conversations</a>
+        <a href="#section-issues" class="nav-link">System Health</a>
+        <a href="#section-knowledge" class="nav-link">Knowledge</a>
+        <a href="#section-handoffs" class="nav-link">Handoffs</a>
+        <a href="#section-automation" class="nav-link">Automation</a>
+        <a href="#section-calendar" class="nav-link">Calendar</a>
+      </nav>
+
       <section class="grid">
-        <article class="panel panel-overview">
+        <article id="section-overview" class="panel panel-overview">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Operations Overview</p>
@@ -68,21 +78,24 @@
           </div>
         </article>
 
-        <article class="panel panel-conversations">
+        <article id="section-conversations" class="panel panel-conversations">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Conversations & Outcomes</p>
               <h2>Recent customer sessions</h2>
             </div>
-            <button id="btn-refresh-conversations" class="ghost">Refresh</button>
+            <div class="actions">
+              <button id="btn-toggle-conversations" class="ghost">View all conversations</button>
+              <button id="btn-refresh-conversations" class="ghost">Refresh</button>
+            </div>
           </div>
 
-          <div id="conversation-list" class="handoff-list" aria-live="polite">
+          <div id="conversation-list" class="handoff-list scrollable-list" aria-live="polite">
             Loading recent conversations…
           </div>
         </article>
 
-        <article class="panel panel-issues">
+        <article id="section-issues" class="panel panel-issues">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">System Health</p>
@@ -91,12 +104,12 @@
             <button id="btn-refresh-failures" class="ghost">Refresh</button>
           </div>
 
-          <div id="failure-list" class="handoff-list" aria-live="polite">
+          <div id="failure-list" class="handoff-list scrollable-list" aria-live="polite">
             Loading operational issues…
           </div>
         </article>
 
-        <article class="panel panel-knowledge">
+        <article id="section-knowledge" class="panel panel-knowledge">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Receptionist knowledge</p>
@@ -134,7 +147,7 @@
           </div>
         </article>
 
-        <article class="panel">
+        <article id="section-handoffs" class="panel panel-handoffs">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Human handoff</p>
@@ -148,7 +161,7 @@
           </div>
         </article>
 
-        <article class="panel panel-automation">
+        <article id="section-automation" class="panel panel-automation">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Automation / notifications</p>
@@ -190,7 +203,7 @@
           </div>
         </article>
 
-        <article class="panel panel-calendar">
+        <article id="section-calendar" class="panel panel-calendar">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Calendar sync</p>

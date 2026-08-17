@@ -15,6 +15,8 @@ const INTEGRATIONS_ENDPOINT = "/control/api/operations/integrations";
 
 const state = {
   loading: false,
+  allConversations: [],
+  isConversationsExpanded: false,
 };
 
 function byId(id) {
@@ -292,12 +294,33 @@ async function loadIntegrations() {
 }
 
 function renderConversations(conversations) {
+  if (Array.isArray(conversations)) {
+    state.allConversations = conversations;
+  }
   const list = byId("conversation-list");
-  if (!conversations || conversations.length === 0) {
+  const toggleBtn = byId("btn-toggle-conversations");
+  const items = state.allConversations || [];
+
+  if (!items || items.length === 0) {
     list.innerHTML = '<div class="empty">No conversations recorded yet.</div>';
+    if (toggleBtn) toggleBtn.style.display = "none";
     return;
   }
-  list.innerHTML = conversations
+
+  if (toggleBtn) {
+    if (items.length <= 5) {
+      toggleBtn.style.display = "none";
+    } else {
+      toggleBtn.style.display = "inline-block";
+      toggleBtn.textContent = state.isConversationsExpanded
+        ? "Show top 5 latest"
+        : `View all conversations (${items.length})`;
+    }
+  }
+
+  const visibleItems = state.isConversationsExpanded ? items : items.slice(0, 5);
+
+  list.innerHTML = visibleItems
     .map(function (item) {
       return `
         <section class="handoff-card clickable-card" data-thread-id="${escapeHtml(item.thread_id)}">
@@ -446,6 +469,24 @@ document.addEventListener("DOMContentLoaded", function () {
   byId("btn-refresh-handoffs").addEventListener("click", refreshAll);
   byId("btn-refresh-reminders").addEventListener("click", refreshAll);
   byId("btn-refresh-calendar").addEventListener("click", refreshAll);
+
+  const btnToggleConv = byId("btn-toggle-conversations");
+  if (btnToggleConv) {
+    btnToggleConv.addEventListener("click", function () {
+      state.isConversationsExpanded = !state.isConversationsExpanded;
+      renderConversations();
+    });
+  }
+
+  const navLinks = document.querySelectorAll(".nav-link");
+  navLinks.forEach(function (link) {
+    link.addEventListener("click", function () {
+      navLinks.forEach(function (l) {
+        l.classList.remove("active");
+      });
+      link.classList.add("active");
+    });
+  });
 
   byId("btn-close-modal").addEventListener("click", closeTranscriptModal);
   byId("transcript-modal").addEventListener("click", function (event) {
