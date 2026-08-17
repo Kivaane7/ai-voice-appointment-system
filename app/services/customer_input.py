@@ -79,6 +79,11 @@ def parse_natural_date(
     normalized = " ".join(value.casefold().strip(" .!?").split())
     if not normalized:
         return None
+
+    # Strip harmless conversational filler words
+    normalized = re.sub(r"\b(?:then|please|for me|instead|ok|okay)\s*$", "", normalized).strip()
+    normalized = " ".join(normalized.split())
+
     if re.search(r"\bday\s+after\s+tomorrow\b", normalized):
         return today + timedelta(days=2)
     if re.search(r"\btomorrow\b", normalized):
@@ -99,6 +104,64 @@ def parse_natural_date(
         r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
         normalized,
     )
+
+    day_month_match = re.search(
+        r"\b(\d{1,2})(?:st|nd|rd|th)?(?:\s+th)?(?:\s+of)?\s+"
+        r"(january|jan|february|feb|march|mar|april|apr|may|june|jun|"
+        r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
+        r"december|dec)\b",
+        normalized,
+    )
+    if day_month_match is not None:
+        parsed_date = _future_month_day(
+            day=int(day_month_match.group(1)),
+            month=_MONTHS[day_month_match.group(2)],
+            today=today,
+        )
+        if weekday_match is not None and parsed_date is not None:
+            target_weekday = _WEEKDAYS[weekday_match.group(2)]
+            if parsed_date.weekday() != target_weekday:
+                return None
+        return parsed_date
+
+    month_day_match = re.search(
+        r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|"
+        r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
+        r"december|dec)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+        normalized,
+    )
+    if month_day_match is not None:
+        parsed_date = _future_month_day(
+            day=int(month_day_match.group(2)),
+            month=_MONTHS[month_day_match.group(1)],
+            today=today,
+        )
+        if weekday_match is not None and parsed_date is not None:
+            target_weekday = _WEEKDAYS[weekday_match.group(2)]
+            if parsed_date.weekday() != target_weekday:
+                return None
+        return parsed_date
+
+    standalone_day_match = re.search(
+        r"\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:\s*(?:st|nd|rd|th))?\b",
+        normalized,
+    )
+    if standalone_day_match is not None:
+        day_val = int(standalone_day_match.group(1))
+        if 1 <= day_val <= 31:
+            parsed_date = _future_month_day(
+                day=day_val,
+                month=today.month,
+                today=today,
+            )
+            if weekday_match is not None and parsed_date is not None:
+                target_weekday = _WEEKDAYS[weekday_match.group(2)]
+                if parsed_date.weekday() != target_weekday:
+                    return None
+                return parsed_date
+            if allow_standalone_day:
+                return parsed_date
+
     if weekday_match is not None:
         modifier = weekday_match.group(1)
         target_weekday = _WEEKDAYS[weekday_match.group(2)]
@@ -109,43 +172,6 @@ def parse_natural_date(
             days_ahead = 7
         return today + timedelta(days=days_ahead)
 
-    day_month_match = re.search(
-        r"\b(\d{1,2})(?:st|nd|rd|th)?(?:\s+th)?(?:\s+of)?\s+"
-        r"(january|jan|february|feb|march|mar|april|apr|may|june|jun|"
-        r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
-        r"december|dec)\b",
-        normalized,
-    )
-    if day_month_match is not None:
-        return _future_month_day(
-            day=int(day_month_match.group(1)),
-            month=_MONTHS[day_month_match.group(2)],
-            today=today,
-        )
-
-    month_day_match = re.search(
-        r"\b(january|jan|february|feb|march|mar|april|apr|may|june|jun|"
-        r"july|jul|august|aug|september|sept|sep|october|oct|november|nov|"
-        r"december|dec)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
-        normalized,
-    )
-    if month_day_match is not None:
-        return _future_month_day(
-            day=int(month_day_match.group(2)),
-            month=_MONTHS[month_day_match.group(1)],
-            today=today,
-        )
-    if allow_standalone_day:
-        standalone_day_match = re.fullmatch(
-            r"(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?",
-            normalized,
-        )
-        if standalone_day_match is not None:
-            return _future_month_day(
-                day=int(standalone_day_match.group(1)),
-                month=today.month,
-                today=today,
-            )
     return None
 
 

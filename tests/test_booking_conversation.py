@@ -224,6 +224,7 @@ def _identity_conflict_state() -> BookingFlowState:
         customer_name="Different Demo Name",
         customer_phone="+94774588691",
         identity_name_conflict=True,
+        existing_customer_name="Kivaane",
     )
 
 
@@ -266,19 +267,21 @@ def test_identity_conflict_confirmation_advances_when_name_is_explicit(
     result = service.process(
         session=object(),
         thread_id="thread-1",
-        user_message="yes its kivaane",
+        user_message="yes use the existing name",
         current_state=state,
     )
 
     assert result is not None
     assert result.response == "proposal-ready"
-    assert captured["state"].customer_name == "kivaane"
+    assert captured["state"].customer_name == "Kivaane"
     assert captured["state"].identity_name_conflict is False
 
 
-def test_identity_conflict_confirmation_repeats_prompt_for_bare_yes(
+def test_identity_conflict_confirmation_advances_for_bare_yes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Bare 'yes' must now accept the existing profile, not loop forever."""
+
     service = BookingConversationService(
         organisation_slug="booking-conversation-test",
         business_timezone="Asia/Colombo",
@@ -298,7 +301,20 @@ def test_identity_conflict_confirmation_repeats_prompt_for_bare_yes(
             ordinal_text=None,
         ),
     )
+    captured: dict[str, BookingFlowState] = {}
 
+    def fake_create_proposal(
+        session,
+        thread_id: str,
+        updated: BookingFlowState,
+    ) -> object:
+        del session, thread_id
+        captured["state"] = updated
+        return BookingConversationResult("proposal-ready", updated)
+
+    monkeypatch.setattr(service, "_create_proposal", fake_create_proposal)
+
+    # "yes" is now a valid affirmative that selects the existing authoritative profile
     result = service.process(
         session=object(),
         thread_id="thread-1",
@@ -307,8 +323,10 @@ def test_identity_conflict_confirmation_repeats_prompt_for_bare_yes(
     )
 
     assert result is not None
-    assert result.response == "Please confirm the customer name for this appointment."
-    assert result.booking_flow.identity_name_conflict is True
+    # "yes" now correctly advances to proposal using existing_customer_name
+    assert result.response == "proposal-ready"
+    assert captured["state"].customer_name == "Kivaane"
+    assert captured["state"].identity_name_conflict is False
 
 
 def require_booking_test_settings() -> tuple[Settings, str]:

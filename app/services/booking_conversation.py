@@ -537,6 +537,62 @@ class BookingConversationService:
         return parsed
 
     @staticmethod
+    def _is_existing_identity_confirmation(message: str, existing_name: str | None) -> bool:
+        normalized = " ".join(message.casefold().strip(" .!?").split()).replace("’", "'")
+        affirmative_exact = {
+            "yes",
+            "yeah",
+            "yep",
+            "sure",
+            "ok",
+            "okay",
+            "correct",
+            "right",
+            "that's right",
+            "thats right",
+            "that is right",
+            "that's me",
+            "thats me",
+            "that is me",
+            "use that name",
+            "use the existing name",
+            "use existing name",
+            "use existing",
+            "use existing profile",
+            "use profile name",
+            "use the profile name",
+            "proceed with that name",
+            "proceed with existing name",
+            "use that",
+            "yes please",
+            "yes that's right",
+            "yes thats right",
+            "yes use that name",
+            "yes use existing name",
+            "yes use the existing name",
+            "yes that's fine",
+            "yes thats fine",
+            "yes sure",
+            "yes correct",
+            "yes confirm",
+            "confirm",
+        }
+        if normalized in affirmative_exact:
+            return True
+        if re.search(
+            r"\b(?:use\s+(?:the\s+)?(?:existing|profile|that)\s+name|that'?s\s+me|that\s+is\s+me)\b",
+            normalized,
+        ):
+            return True
+        if existing_name:
+            norm_existing = existing_name.casefold()
+            if normalized == norm_existing:
+                return True
+            if re.search(rf"\b(?:yes\s+)?(?:its|it's|is|i am|i'm|use)\s+{re.escape(norm_existing)}\b", normalized):
+                return True
+        return False
+
+    @staticmethod
     def _confirmed_customer_name(message: str) -> str:
         """Extract an explicitly supplied name during identity-conflict confirmation.
 
@@ -941,15 +997,18 @@ class BookingConversationService:
             resolution.customer is not None
             and resolution.customer.name_matches is False
         ):
+            stored_name = resolution.customer.stored_name
             updated = state.model_copy(
-                update={"identity_name_conflict": True},
+                update={
+                    "identity_name_conflict": True,
+                    "existing_customer_name": stored_name,
+                },
                 deep=True,
             )
             return BookingConversationResult(
                 response=(
-                    "I found an existing customer record for this phone under "
-                    "a different name. Could you confirm the name you would "
-                    "like me to use for this appointment?"
+                    f"I found an existing customer record for this phone under a different name ({stored_name}). "
+                    "For this booking I can use the existing profile name, or you can provide a different phone number."
                 ),
                 booking_flow=updated,
             )
@@ -1433,21 +1492,46 @@ class BookingConversationService:
             )
 
         if state.identity_name_conflict:
-            try:
-                customer_name = self._confirmed_customer_name(user_message)
-            except ValueError:
-                return BookingConversationResult(
-                    "Please confirm the customer name for this appointment.",
-                    state,
+            existing_name = state.existing_customer_name
+
+            # 1. Natural affirmative — use the existing authoritative profile
+            if self._is_existing_identity_confirmation(user_message, existing_name):
+                updated = state.model_copy(
+                    update={
+                        "customer_name": existing_name,
+                        "identity_name_conflict": False,
+                    },
+                    deep=True,
                 )
-            updated = state.model_copy(
-                update={
-                    "customer_name": customer_name,
-                    "identity_name_conflict": False,
-                },
-                deep=True,
+                return self._create_proposal(session, thread_id, updated)
+
+            # 2. Check if user is supplying a different phone number to continue with a different identity
+            try:
+                new_phone = parse_phone_field(
+                    user_message.strip(),
+                    lambda raw: self._validate_and_normalize_phone(raw, state),
+                )
+                updated = state.model_copy(
+                    update={
+                        "customer_phone": new_phone,
+                        "identity_name_conflict": False,
+                        "existing_customer_name": None,
+                    },
+                    deep=True,
+                )
+                return self._create_proposal(session, thread_id, updated)
+            except (CustomerInputError, ValueError):
+                pass
+
+            # 3. User is insisting on a different name — do not loop, explain options
+            safe_response = (
+                "This phone is already associated with an existing customer profile. "
+                "I can use that profile for this booking, or you can provide another phone number."
             )
-            return self._create_proposal(session, thread_id, updated)
+            return BookingConversationResult(
+                response=safe_response,
+                booking_flow=state,
+            )
 
         if state.customer_name is None:
             customer_name, customer_phone = self._extract_customer_name_and_phone(

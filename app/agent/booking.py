@@ -231,19 +231,81 @@ def resolve_displayed_date_option(
     customer_choice: str,
     displayed_dates: list[DisplayedDateOption],
 ) -> DisplayedDateOption:
-    """Resolve a customer-visible date ordinal to a trusted date option."""
+    """Resolve a customer-visible date selection to a trusted displayed date option."""
 
     if not displayed_dates:
         raise CandidateSelectionError("No displayed date options are available.")
-    ordinal = _resolve_ordinal(
-        customer_choice,
-        max_ordinal=max(option.ordinal for option in displayed_dates),
-        noun="date",
+
+    normalized = " ".join(re.findall(r"[a-z0-9]+", customer_choice.casefold()))
+
+    # Check for earliest / next available keywords
+    if re.search(r"\b(?:next\s+available|first\s+available|earliest)\b", normalized):
+        return displayed_dates[0]
+
+    # Extract any day numbers from tokens (e.g. 17 from "17th", "17", "17 th monday", "monday the 17th")
+    day_numbers = [
+        int(match)
+        for match in re.findall(r"\b(\d{1,2})(?:st|nd|rd|th)?\b", normalized)
+    ]
+    weekday_match = re.search(
+        r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+        normalized,
     )
-    matches = [option for option in displayed_dates if option.ordinal == ordinal]
-    if len(matches) != 1:
+    mentioned_weekday = weekday_match.group(1) if weekday_match else None
+
+    # If an explicit day number is present:
+    matching_by_day = [
+        option
+        for option in displayed_dates
+        if any(option.selected_date.day == d for d in day_numbers)
+    ]
+    if len(matching_by_day) == 1:
+        matched = matching_by_day[0]
+        # Check weekday safety:
+        if mentioned_weekday is not None:
+            actual_weekday = matched.selected_date.strftime("%A").casefold()
+            if actual_weekday != mentioned_weekday:
+                raise CandidateSelectionError(
+                    f"The specified weekday ({mentioned_weekday.title()}) and date ({matched.selected_date.strftime('%d %B')}) conflict."
+                )
+        return matched
+    elif len(matching_by_day) > 1:
+        if mentioned_weekday is not None:
+            weekday_matches = [
+                opt
+                for opt in matching_by_day
+                if opt.selected_date.strftime("%A").casefold() == mentioned_weekday
+            ]
+            if len(weekday_matches) == 1:
+                return weekday_matches[0]
         raise CandidateSelectionError("The selected date is ambiguous.")
-    return matches[0]
+
+    # If weekday only was mentioned without a day number:
+    if mentioned_weekday is not None and not day_numbers:
+        matching_by_weekday = [
+            opt
+            for opt in displayed_dates
+            if opt.selected_date.strftime("%A").casefold() == mentioned_weekday
+        ]
+        if len(matching_by_weekday) == 1:
+            return matching_by_weekday[0]
+        elif len(matching_by_weekday) > 1:
+            raise CandidateSelectionError("More than one displayed date matches that weekday.")
+
+    # Otherwise try standard ordinal selection (e.g. "1", "option 2", "first"):
+    try:
+        ordinal = _resolve_ordinal(
+            customer_choice,
+            max_ordinal=max(option.ordinal for option in displayed_dates),
+            noun="date",
+        )
+        matches = [option for option in displayed_dates if option.ordinal == ordinal]
+        if len(matches) == 1:
+            return matches[0]
+    except CandidateSelectionError:
+        pass
+
+    raise CandidateSelectionError("The selected date was not recognized.")
 
 
 class SelectedSlot(BaseModel):
@@ -498,6 +560,7 @@ class BookingFlowState(BaseModel):
     customer_name: str | None = None
     customer_phone: str | None = None
     identity_name_conflict: bool = False
+    existing_customer_name: str | None = None
     clarification_attempts: int = Field(default=0, ge=0)
 
     def on_service_change(
@@ -523,6 +586,8 @@ class BookingFlowState(BaseModel):
                 "selected_slot": None,
                 "proposal": None,
                 "confirmation_state": None,
+                "identity_name_conflict": False,
+                "existing_customer_name": None,
                 "clarification_attempts": 0,
             },
             deep=True,
