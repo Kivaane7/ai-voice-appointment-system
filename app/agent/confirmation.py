@@ -9,6 +9,7 @@ from app.services.display_formatting import friendly_date, friendly_time_range
 ConfirmationDecision = Literal["CONFIRM", "REJECT", "CHANGE", "AMBIGUOUS"]
 
 _CONFIRM = {
+    "book it",
     "confirm",
     "confirm it",
     "yes confirm",
@@ -18,7 +19,6 @@ _CONFIRM = {
     "yeah confirm",
     "yes this one",
     "confirm booking",
-    "book it",
     "yes book it",
     "proceed with booking",
 }
@@ -45,7 +45,16 @@ _CHANGE = {
 # Natural short affirmatives and negatives accepted only when the booking
 # thread is at an explicit pending confirmation state and the proposal matches.
 _NATURAL_AFFIRMATIVES = {
+    "book it",
+    "confirm",
+    "confirm booking",
+    "go ahead",
+    "ok",
+    "okay",
+    "oki",
+    "sure",
     "yes",
+    "yes confirm",
     "yes please",
     "yeah",
     "yep",

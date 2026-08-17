@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+import calendar
 import re
 from zoneinfo import ZoneInfo
 
@@ -137,6 +138,30 @@ class RescheduleConversationService:
             return None
         today = self._now_factory().astimezone(self._timezone).date()
         return parse_natural_date(normalized, today=today)
+
+    def _parse_contextual_date(
+        self,
+        message: str,
+        state: RescheduleFlowState,
+    ) -> date | None:
+        source = state.verified_appointment
+        if source is None:
+            return self._parse_date(message)
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        source_date = source.starts_at.astimezone(self._timezone).date()
+        if re.fullmatch(r"(?:to\s+)?(?:the\s+)?next\s+day", normalized):
+            return source_date + timedelta(days=1)
+        standalone_day = re.fullmatch(
+            r"(?:to\s+|on\s+|the\s+)?(\d{1,2})(?:st|nd|rd|th)?",
+            normalized,
+        )
+        if standalone_day is not None:
+            day = int(standalone_day.group(1))
+            _, max_day = calendar.monthrange(source_date.year, source_date.month)
+            if 1 <= day <= max_day and day >= source_date.day:
+                return date(source_date.year, source_date.month, day)
+            return None
+        return self._parse_date(message)
 
     @staticmethod
     def _parse_time_preference(message: str) -> TimePreference | None:
@@ -655,7 +680,7 @@ class RescheduleConversationService:
 
         reference = state.appointment_reference or self._extract_reference(user_message)
         phone = state.normalized_phone or self._extract_phone(user_message)
-        parsed_date = self._parse_date(user_message)
+        parsed_date = self._parse_contextual_date(user_message, state)
         parsed_time = self._parse_time_preference(user_message)
         if parsed_date is None and self._uses_same_date(user_message):
             source = state.verified_appointment
@@ -773,7 +798,7 @@ class RescheduleConversationService:
                 )
             except SlotSelectionError:
                 # A new date or time preference replaces prior displayed slots.
-                parsed_date = self._parse_date(user_message)
+                parsed_date = self._parse_contextual_date(user_message, state)
                 parsed_time = self._parse_time_preference(user_message)
                 if parsed_date is not None or parsed_time is not None:
                     updated = state.model_copy(

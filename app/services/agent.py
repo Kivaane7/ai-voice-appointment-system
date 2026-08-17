@@ -21,6 +21,7 @@ from app.agent.rescheduling_confirmation import decide_reschedule_with_context
 from app.agent.graph import HistoryMessage
 from app.agent.booking import BookingFlowState
 from app.agent.cancellation import CancellationFlowState
+from app.agent.cancellation import VerifiedAppointment
 from app.agent.rescheduling import RescheduleFlowState
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
@@ -249,6 +250,24 @@ class ConversationAgentService:
                 "cancellation, and rescheduling."
             )
         return None
+
+    @staticmethod
+    def _reminder_capability_response(message: str) -> str | None:
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        normalized = re.sub(r"\bremainders?\b", "reminders", normalized)
+        if not re.search(r"\b(reminder|reminders|remind)\b", normalized):
+            return None
+        if not re.search(
+            r"\b(before|prior|ahead|appointment|appointments|schedule|scheduled)\b",
+            normalized,
+        ):
+            return None
+        return (
+            "Yes. Confirmed future appointments can have durable appointment "
+            "reminders. The system stores reminder records, processes due "
+            "reminders through the reminder service, and supports manual or "
+            "scheduled trigger commands for the demo environment."
+        )
 
     @staticmethod
     def _active_workflow_out_of_scope_response(
@@ -568,15 +587,27 @@ class ConversationAgentService:
         normalized = " ".join(
             message.casefold().replace("don't", "dont").strip(" .!?").split()
         )
-        if re.search(r"\b(phone|number)\b.*\b(wrong|change|update|correct)\b", normalized):
+        normalized = re.sub(r"\b(?:chnage|chagne|chaneg)\b", "change", normalized)
+        wants_phone = bool(
+            re.search(
+                r"\b(phone|number|contact|contact number|mobile)\b.*\b(wrong|change|update|correct)\b",
+                normalized,
+            )
+            or re.search(
+                r"\b(change|update|correct)\b.*\b(phone|number|contact|contact number|mobile)\b",
+                normalized,
+            )
+        )
+        wants_name = bool(
+            re.search(r"\b(use|change|update|correct)\b.*\bname\b", normalized)
+            or re.search(r"\bname\b.*\b(wrong|change|update|correct)\b", normalized)
+            or (normalized.startswith("use ") and normalized.endswith(" instead"))
+        )
+        if wants_phone and wants_name:
+            return "BOTH"
+        if wants_phone:
             return "PHONE"
-        if re.search(r"\b(change|update|correct)\b.*\b(phone|number)\b", normalized):
-            return "PHONE"
-        if re.search(r"\b(use|change|update|correct)\b.*\bname\b", normalized):
-            return "NAME"
-        if re.search(r"\bname\b.*\b(wrong|change|update|correct)\b", normalized):
-            return "NAME"
-        if normalized.startswith("use ") and normalized.endswith(" instead"):
+        if wants_name:
             return "NAME"
         return None
 
@@ -616,9 +647,9 @@ class ConversationAgentService:
             "proposal": None,
             "confirmation_state": None,
         }
-        if correction_kind == "PHONE":
+        if correction_kind in {"PHONE", "BOTH"}:
             updates["customer_phone"] = None
-        else:
+        if correction_kind in {"NAME", "BOTH"}:
             updates["customer_name"] = None
             updates["identity_name_conflict"] = False
         corrected = corrected.model_copy(update=updates, deep=True)
@@ -640,6 +671,9 @@ class ConversationAgentService:
             correction_kind == "PHONE"
             and has_phone_text
             or correction_kind == "NAME"
+            and has_name_text
+            or correction_kind == "BOTH"
+            and has_phone_text
             and has_name_text
         )
         graph_input: dict[str, object] = {
@@ -678,6 +712,8 @@ class ConversationAgentService:
                 "application_response": (
                     "What phone number should I use for the booking?"
                     if correction_kind == "PHONE"
+                    else "What name and phone number should I use for this appointment?"
+                    if correction_kind == "BOTH"
                     else "What name should I use for this appointment?"
                 ),
                 "pending_booking_proposal": None,
@@ -938,6 +974,7 @@ class ConversationAgentService:
                         else None
                     )
                     or self._neutral_acknowledgement_response(user_message)
+                    or self._reminder_capability_response(user_message)
                     or self._active_workflow_out_of_scope_response(
                         user_message,
                         snapshot_values,
@@ -1015,6 +1052,25 @@ class ConversationAgentService:
                         isinstance(active_reschedule_state, dict)
                         and bool(active_reschedule_state.get("active"))
                     )
+                    reschedule_verified_cancel_state: dict[str, object] | None = None
+                    if explicit_operation == "CANCEL" and isinstance(
+                        active_reschedule_state,
+                        dict,
+                    ):
+                        reschedule_state = RescheduleFlowState.model_validate(
+                            active_reschedule_state
+                        )
+                        if (
+                            reschedule_state.active
+                            and reschedule_state.verified_appointment is not None
+                        ):
+                            appointment = reschedule_state.verified_appointment
+                            reschedule_verified_cancel_state = CancellationFlowState(
+                                active=True,
+                                appointment_reference=appointment.appointment_reference,
+                                normalized_phone=appointment.normalized_phone,
+                                verified_appointment=appointment,
+                            ).model_dump(mode="json")
                     view_reschedule_state = (
                         {
                             "active": True,
@@ -1038,6 +1094,9 @@ class ConversationAgentService:
                         )
                     )
                     view_cancellation_state = (
+                        reschedule_verified_cancel_state
+                        if reschedule_verified_cancel_state is not None
+                        else
                         {
                             "active": True,
                             "normalized_phone": view_phone,

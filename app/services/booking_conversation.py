@@ -107,7 +107,7 @@ class BookingConversationService:
     @staticmethod
     def _is_simple_affirmative(message: str) -> bool:
         normalized = " ".join(message.casefold().strip(" .!?").split())
-        return normalized in {"yes", "yeah", "yep", "sure", "okay", "ok"}
+        return normalized in {"yes", "yeah", "yep", "sure", "okay", "ok", "oki"}
 
     @staticmethod
     def _is_abandon_intent(message: str) -> bool:
@@ -554,11 +554,19 @@ class BookingConversationService:
             "that's me",
             "thats me",
             "that is me",
+            "yes that's me",
+            "yes thats me",
+            "yes that is me",
             "use that name",
+            "use this name",
             "use the existing name",
             "use existing name",
             "use existing",
+            "use this profile",
+            "use the profile",
             "use existing profile",
+            "okay use it",
+            "ok use it",
             "use profile name",
             "use the profile name",
             "proceed with that name",
@@ -568,6 +576,7 @@ class BookingConversationService:
             "yes that's right",
             "yes thats right",
             "yes use that name",
+            "yes use this name",
             "yes use existing name",
             "yes use the existing name",
             "yes that's fine",
@@ -580,7 +589,10 @@ class BookingConversationService:
         if normalized in affirmative_exact:
             return True
         if re.search(
-            r"\b(?:use\s+(?:the\s+)?(?:existing|profile|that)\s+name|that'?s\s+me|that\s+is\s+me)\b",
+            r"\b(?:use\s+(?:the\s+)?(?:existing|profile|that|this)\s+name|"
+            r"use\s+(?:this|the|existing)\s+profile|"
+            r"(?:yes\s+)?that'?s\s+me|(?:yes\s+)?that\s+is\s+me|"
+            r"(?:ok|okay)\s+use\s+it)\b",
             normalized,
         ):
             return True
@@ -971,6 +983,55 @@ class BookingConversationService:
             f"{progress} whenever you're ready to continue."
         )
 
+    @staticmethod
+    def _booking_resume_prompt(state: BookingFlowState) -> str:
+        if state.service_id is None:
+            return "Which service would you like to book?"
+        if state.date_preference is None:
+            service_text = f" for {state.service_name}" if state.service_name else ""
+            return f"What date would you prefer{service_text}?"
+        if state.time_preference is None or (
+            not state.displayed_options and state.selected_slot is None
+        ):
+            return "Do you prefer morning, afternoon, evening, or any available time?"
+        if state.selected_slot is None:
+            return "Please choose one of the displayed appointment options."
+        if state.customer_name is None:
+            return "What name should I use for this appointment?"
+        if state.customer_phone is None:
+            return "What phone number should I use for the booking?"
+        if state.identity_name_conflict:
+            return (
+                "Should I use the existing customer profile name, or would you "
+                "like to provide a different phone number?"
+            )
+        if state.confirmation_state == "pending_confirmation":
+            return (
+                "Would you like me to confirm this booking? You can say "
+                "'confirm booking' or tell me what you would like to change."
+            )
+        return "Would you like me to prepare the booking confirmation?"
+
+    def _service_catalog_interruption_response(
+        self,
+        catalog: CatalogService,
+        state: BookingFlowState,
+    ) -> BookingConversationResult:
+        response = self._format_service_catalog(catalog)
+        if state.active and (
+            state.selected_slot is not None
+            or state.customer_name is not None
+            or state.customer_phone is not None
+            or state.confirmation_state is not None
+            or state.identity_name_conflict
+        ):
+            lines = response.splitlines()
+            if lines and "Which service would you like to book?" in lines[-1]:
+                response = "\n".join(lines[:-1]).strip()
+            response = f"{response}\n\n{self._booking_resume_prompt(state)}"
+            return BookingConversationResult(response, state)
+        return self._display_service_catalog(catalog, state)
+
     def _create_proposal(
         self,
         session: Session,
@@ -1146,7 +1207,7 @@ class BookingConversationService:
         )
         if self._is_service_catalog_request(user_message):
             try:
-                return self._display_service_catalog(catalog, state)
+                return self._service_catalog_interruption_response(catalog, state)
             except CatalogLookupError:
                 response = "The service catalog could not be checked right now."
             return BookingConversationResult(response, state)
