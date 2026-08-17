@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.api.routes.agent import get_conversation_agent_service
 from app.core.config import Settings
 from app.db.session import get_session_factory
-from app.voice.audio import make_audio_frame
+from app.voice.audio import make_audio_frame, pcm16_bytes_to_float32
 from app.voice.contracts import VoiceEvent, VoiceEventType
 from app.voice.session import VoiceSessionError, VoiceSessionService
 from app.voice.transport import error_payload, event_payload
@@ -445,11 +445,12 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
 
         async def read_audio() -> None:
             nonlocal audio_sequence
+            normalizer = WebRTCAudioNormalizer()
             first_frame_seen = False
+            signal_reported = False
             try:
                 while True:
                     frame = await track.recv()
-                    audio_sequence += 1
                     if not first_frame_seen:
                         first_frame_seen = True
                         logger.info(
@@ -459,26 +460,45 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                                 "transport_connection_id": metadata.transport_connection_id,
                             },
                         )
-                        await send_webrtc_audio_status(
-                            "first_audio_frame_received",
-                            audio_frames_received=audio_sequence,
-                        )
-                    elif audio_sequence % 50 == 0:
-                        await send_webrtc_audio_status(
-                            "audio_frames_received",
-                            audio_frames_received=audio_sequence,
-                        )
-                    internal = WebRTCAudioNormalizer.to_internal_frame(
+                    for internal in normalizer.to_internal_frames(
                         frame,
-                        sequence=audio_sequence,
-                    )
-                    events = await asyncio.to_thread(
-                        _process_audio_frame_sync,
-                        voice_service,
-                        voice_state.voice_session_id,
-                        internal,
-                    )
-                    await _emit_transport_events(transport, events)
+                        sequence=audio_sequence + 1,
+                    ):
+                        audio_sequence = internal.sequence
+                        if first_frame_seen and audio_sequence == 1:
+                            await send_webrtc_audio_status(
+                                "first_audio_frame_received",
+                                audio_frames_received=audio_sequence,
+                            )
+                        elif audio_sequence % 50 == 0:
+                            await send_webrtc_audio_status(
+                                "audio_frames_received",
+                                audio_frames_received=audio_sequence,
+                            )
+                        if not signal_reported and internal.payload:
+                            samples = pcm16_bytes_to_float32(internal.payload)
+                            if samples.size:
+                                rms = float((samples * samples).mean() ** 0.5)
+                                peak = float(abs(samples).max())
+                                if peak >= 0.001:
+                                    signal_reported = True
+                                    logger.info(
+                                        "normalized_audio_signal",
+                                        extra={
+                                            "voice_session_id": voice_state.voice_session_id,
+                                            "transport_connection_id": metadata.transport_connection_id,
+                                            "audio_frames_received": audio_sequence,
+                                            "rms": round(rms, 6),
+                                            "peak": round(peak, 6),
+                                        },
+                                    )
+                        events = await asyncio.to_thread(
+                            _process_audio_frame_sync,
+                            voice_service,
+                            voice_state.voice_session_id,
+                            internal,
+                        )
+                        await _emit_transport_events(transport, events)
             except (MediaStreamError, asyncio.CancelledError):
                 logger.info(
                     "webrtc_audio_track_ended",

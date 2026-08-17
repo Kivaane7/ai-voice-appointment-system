@@ -343,6 +343,30 @@ def test_webrtc_audio_normalizer_outputs_internal_pcm16_mono_16khz() -> None:
     assert len(normalized.payload) % 2 == 0
 
 
+def test_webrtc_audio_normalizer_resamples_live_browser_stereo_48khz() -> None:
+    """Live browser-style WebRTC frames are resampled to non-silent PCM16 mono 16 kHz."""
+
+    left = np.ones(960, dtype=np.float32) * 0.2
+    right = np.ones(960, dtype=np.float32) * -0.1
+    samples = np.stack([left, right])
+    frame = av.AudioFrame.from_ndarray(samples, format="fltp", layout="stereo")
+    frame.sample_rate = 48_000
+
+    normalized_frames = WebRTCAudioNormalizer().to_internal_frames(frame, sequence=3)
+
+    assert normalized_frames
+    assert [item.sequence for item in normalized_frames] == list(
+        range(3, 3 + len(normalized_frames))
+    )
+    payload = b"".join(item.payload for item in normalized_frames)
+    normalized = np.frombuffer(payload, dtype=np.int16)
+    assert all(item.format.sample_rate == 16_000 for item in normalized_frames)
+    assert all(item.format.channels == 1 for item in normalized_frames)
+    assert all(item.format.encoding == AudioEncoding.PCM16 for item in normalized_frames)
+    assert normalized.size > 0
+    assert int(np.max(np.abs(normalized))) > 0
+
+
 def test_webrtc_transport_enqueues_audio_and_cancels_stale_generation() -> None:
     class FakeChannel:
         readyState = "open"
@@ -410,6 +434,8 @@ def test_webrtc_route_emits_microphone_audio_path_diagnostics() -> None:
     assert "webrtc_audio_track_received" in source
     assert "webrtc_first_audio_frame_received" in source
     assert "webrtc_audio_track_ended" in source
+    assert "normalizer.to_internal_frames" in source
+    assert "normalized_audio_signal" in source
     assert 'send_webrtc_audio_status("audio_track_received")' in source
     assert '"first_audio_frame_received"' in source
     assert '"audio_frames_received"' in source

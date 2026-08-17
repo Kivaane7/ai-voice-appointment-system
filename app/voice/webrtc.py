@@ -18,12 +18,12 @@ from aiortc import (
 )
 from aiortc.exceptions import InvalidStateError
 from aiortc.mediastreams import MediaStreamError
+from av.audio.resampler import AudioResampler
 from av.audio.frame import AudioFrame as AvAudioFrame
 from pydantic import BaseModel, Field
 
 from app.core.config import Settings
 from app.voice.audio import (
-    PCM16_BYTES_PER_SAMPLE,
     VOICE_CHANNELS,
     VOICE_SAMPLE_RATE,
     float32_to_pcm16_bytes,
@@ -59,37 +59,53 @@ class WebRTCOfferResponse(BaseModel):
 class WebRTCAudioNormalizer:
     """Normalize provider-specific WebRTC audio frames to PCM16 mono 16 kHz."""
 
+    def __init__(self) -> None:
+        self._resampler = AudioResampler(
+            format="s16",
+            layout="mono",
+            rate=VOICE_SAMPLE_RATE,
+        )
+
+    def to_internal_frames(
+        self,
+        frame: AvAudioFrame,
+        *,
+        sequence: int,
+    ) -> list[AudioFrame]:
+        """Return every PCM16 mono 16 kHz frame produced by PyAV resampling."""
+
+        normalized: list[AudioFrame] = []
+        for offset, resampled in enumerate(self._resampler.resample(frame)):
+            samples = np.asarray(resampled.to_ndarray())
+            if samples.ndim == 2:
+                samples = samples.reshape(-1)
+            else:
+                samples = samples.astype(np.int16, copy=False).reshape(-1)
+            normalized.append(
+                make_audio_frame(
+                    samples.astype(np.int16, copy=False).tobytes(),
+                    sequence=sequence + offset,
+                    sample_rate=VOICE_SAMPLE_RATE,
+                    channels=VOICE_CHANNELS,
+                )
+            )
+        return normalized
+
     @staticmethod
     def to_internal_frame(
         frame: AvAudioFrame,
         *,
         sequence: int,
     ) -> AudioFrame:
-        sample_rate = int(frame.sample_rate or VOICE_SAMPLE_RATE)
-        samples = frame.to_ndarray()
-        if samples.ndim == 2:
-            # aiortc/av commonly yields (channels, samples) for planar audio.
-            mono = samples.astype(np.float32).mean(axis=0)
-        else:
-            mono = samples.astype(np.float32).reshape(-1)
-
-        if np.issubdtype(samples.dtype, np.integer):
-            max_abs = float(np.iinfo(samples.dtype).max)
-            mono = mono / max_abs
-
-        if sample_rate != VOICE_SAMPLE_RATE and mono.size:
-            duration = mono.shape[0] / float(sample_rate)
-            new_count = max(1, int(duration * VOICE_SAMPLE_RATE))
-            old_positions = np.linspace(0.0, duration, num=mono.shape[0], endpoint=False)
-            new_positions = np.linspace(0.0, duration, num=new_count, endpoint=False)
-            mono = np.interp(new_positions, old_positions, mono).astype(np.float32)
-
-        return make_audio_frame(
-            float32_to_pcm16_bytes(mono),
-            sequence=sequence,
-            sample_rate=VOICE_SAMPLE_RATE,
-            channels=VOICE_CHANNELS,
-        )
+        frames = WebRTCAudioNormalizer().to_internal_frames(frame, sequence=sequence)
+        if not frames:
+            return make_audio_frame(
+                b"",
+                sequence=sequence,
+                sample_rate=VOICE_SAMPLE_RATE,
+                channels=VOICE_CHANNELS,
+            )
+        return frames[0]
 
 
 class WebRTCOutputAudioTrack(MediaStreamTrack):
