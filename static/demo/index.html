@@ -248,6 +248,71 @@
             </button>
           </div>
 
+          <!-- VOICE DIAGNOSTICS & LATENCY TELEMETRY -->
+          <details class="voice-diagnostics-card" id="voice-diagnostics-card">
+            <summary class="voice-diagnostics-summary">
+              <span class="diagnostics-title">Voice Readiness & Telemetry</span>
+              <span class="diagnostics-toggle-hint">Details</span>
+            </summary>
+            <div class="voice-diagnostics-body">
+              <div class="diagnostics-grid">
+                <div class="diag-item">
+                  <span class="diag-label">Microphone</span>
+                  <span id="diag-mic" class="diag-val diag-ready">READY</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">Input signal</span>
+                  <span id="diag-signal" class="diag-val diag-waiting">WAITING</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">WebRTC</span>
+                  <span id="diag-webrtc" class="diag-val diag-idle">IDLE</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">Server audio</span>
+                  <span id="diag-server-audio" class="diag-val diag-waiting">WAITING</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">Speech (VAD)</span>
+                  <span id="diag-vad" class="diag-val diag-idle">IDLE</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">Transcript</span>
+                  <span id="diag-stt" class="diag-val diag-waiting">WAITING</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">Agent</span>
+                  <span id="diag-agent" class="diag-val diag-waiting">WAITING</span>
+                </div>
+                <div class="diag-item">
+                  <span class="diag-label">Audio output</span>
+                  <span id="diag-audio-out" class="diag-val diag-waiting">WAITING</span>
+                </div>
+              </div>
+              <div class="telemetry-section">
+                <div class="telemetry-heading">Latest Turn Latency</div>
+                <div class="telemetry-grid">
+                  <div class="telem-item">
+                    <span class="telem-label">STT</span>
+                    <span id="diag-lat-stt" class="telem-val">—</span>
+                  </div>
+                  <div class="telem-item">
+                    <span class="telem-label">Agent</span>
+                    <span id="diag-lat-agent" class="telem-val">—</span>
+                  </div>
+                  <div class="telem-item">
+                    <span class="telem-label">TTS start</span>
+                    <span id="diag-lat-tts" class="telem-val">—</span>
+                  </div>
+                  <div class="telem-item telem-total">
+                    <span class="telem-label">Total</span>
+                    <span id="diag-lat-total" class="telem-val">—</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </details>
+
         </div>
       </div>
 

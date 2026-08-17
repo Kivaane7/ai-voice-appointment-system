@@ -14,6 +14,7 @@ from app.voice.contracts import (
     AudioFrame,
     SpeechToTextAdapter,
     TextToSpeechAdapter,
+    TurnLatencyMetrics,
     VoiceEvent,
     VoiceEventType,
     VoiceActivityDetector,
@@ -39,6 +40,10 @@ class VoiceSessionState:
     vad: VoiceActivityDetector | None = None
     closed: bool = False
     events: list[VoiceEvent] = field(default_factory=list)
+    speech_stopped_perf: float | None = None
+    transcript_ready_perf: float | None = None
+    agent_ready_perf: float | None = None
+    latest_latency: TurnLatencyMetrics | None = None
 
 
 class VoiceSessionService:
@@ -189,17 +194,29 @@ class VoiceSessionService:
             session=session,
             thread_id=state.thread_id,
         )
-        agent_seconds = time.perf_counter() - agent_started
+        agent_done = time.perf_counter()
+        agent_seconds = agent_done - agent_started
+        state.agent_ready_perf = agent_done
         state.thread_id = result.thread_id
         if not self.is_generation_active(voice_session_id, generation_id):
             return [final_event, created]
+
+        agent_ms = (
+            round((agent_done - state.transcript_ready_perf) * 1000, 1)
+            if state.transcript_ready_perf is not None
+            else round(agent_seconds * 1000, 1)
+        )
 
         self._transition(state, VoiceSessionStatus.SPEAKING)
         done = self._record(
             state,
             VoiceEventType.RESPONSE_TEXT_DONE,
             generation_id=generation_id,
-            payload={"text": result.response, "agent_seconds": agent_seconds},
+            payload={
+                "text": result.response,
+                "agent_seconds": agent_seconds,
+                "transcript_to_agent_response_ms": agent_ms,
+            },
         )
         self._transition(state, VoiceSessionStatus.IDLE)
         return [final_event, created, done]
@@ -233,11 +250,32 @@ class VoiceSessionService:
             state.utterance_buffer.extend(frame.payload)
 
         if VoiceEventType.SPEECH_STOPPED in vad_events:
+            state.speech_stopped_perf = time.perf_counter()
             emitted.append(self._record(state, VoiceEventType.SPEECH_STOPPED))
             self.stop_listening(voice_session_id)
             speech = bytes(state.utterance_buffer)
             state.utterance_buffer.clear()
-            result = self._speech_to_text.transcribe(speech, sample_rate=VOICE_SAMPLE_RATE)
+            try:
+                result = self._speech_to_text.transcribe(speech, sample_rate=VOICE_SAMPLE_RATE)
+            except Exception as stt_err:
+                state.speech_stopped_perf = None
+                emitted.append(
+                    self._record(
+                        state,
+                        VoiceEventType.SESSION_ERROR,
+                        payload={"message": f"Speech transcription error: {str(stt_err)}"},
+                    )
+                )
+                self.start_listening(voice_session_id)
+                return emitted
+
+            state.transcript_ready_perf = time.perf_counter()
+            stt_ms = (
+                round((state.transcript_ready_perf - state.speech_stopped_perf) * 1000, 1)
+                if state.speech_stopped_perf is not None
+                else None
+            )
+
             if result.text.strip():
                 emitted.extend(
                     self.accept_final_transcript(
@@ -247,6 +285,7 @@ class VoiceSessionService:
                         transcript_metadata={
                             "audio_duration_seconds": result.duration_seconds,
                             "stt_inference_seconds": result.inference_seconds,
+                            "speech_end_to_transcript_ms": stt_ms,
                         },
                     )
                 )
@@ -260,13 +299,25 @@ class VoiceSessionService:
                 )
                 if response_done is not None and response_done.generation_id is not None:
                     text = str((response_done.payload or {}).get("text", ""))
-                    emitted.extend(
-                        self.synthesize_response_audio(
-                            voice_session_id,
-                            text,
-                            generation_id=response_done.generation_id,
+                    try:
+                        emitted.extend(
+                            self.synthesize_response_audio(
+                                voice_session_id,
+                                text,
+                                generation_id=response_done.generation_id,
+                            )
                         )
-                    )
+                    except Exception as tts_err:
+                        emitted.append(
+                            self._record(
+                                state,
+                                VoiceEventType.SESSION_ERROR,
+                                payload={"message": f"Audio synthesis error: {str(tts_err)}"},
+                            )
+                        )
+            else:
+                state.speech_stopped_perf = None
+                self.start_listening(voice_session_id)
         return emitted
 
     def prepare_speech_stack(self) -> dict[str, float]:
@@ -294,7 +345,40 @@ class VoiceSessionService:
 
         if self._text_to_speech is None:
             return []
+        state = self.get_session(voice_session_id)
+        tts_started = time.perf_counter()
         synthesis = self._text_to_speech.synthesize(text, generation_id=generation_id)
+        tts_done = time.perf_counter()
+        first_audio_sec = (
+            synthesis.first_audio_seconds
+            if synthesis.first_audio_seconds is not None
+            else (tts_done - tts_started)
+        )
+        tts_ms = round(first_audio_sec * 1000, 1)
+
+        stt_ms = (
+            round((state.transcript_ready_perf - state.speech_stopped_perf) * 1000, 1)
+            if (state.transcript_ready_perf is not None and state.speech_stopped_perf is not None)
+            else None
+        )
+        agent_ms = (
+            round((state.agent_ready_perf - state.transcript_ready_perf) * 1000, 1)
+            if (state.agent_ready_perf is not None and state.transcript_ready_perf is not None)
+            else None
+        )
+        total_ms = (
+            round(((state.agent_ready_perf + first_audio_sec) - state.speech_stopped_perf) * 1000, 1)
+            if (state.speech_stopped_perf is not None and state.agent_ready_perf is not None)
+            else None
+        )
+
+        state.latest_latency = TurnLatencyMetrics(
+            speech_end_to_transcript_ms=stt_ms,
+            transcript_to_agent_response_ms=agent_ms,
+            agent_response_to_first_audio_ms=tts_ms,
+            speech_end_to_first_audio_ms=total_ms,
+        )
+
         emitted: list[VoiceEvent] = []
         for frame in synthesis.frames:
             event = self.accept_response_audio_frame(
@@ -305,7 +389,6 @@ class VoiceSessionService:
             if event is not None:
                 emitted.append(event)
         if self.is_generation_active(voice_session_id, generation_id):
-            state = self.get_session(voice_session_id)
             emitted.append(
                 self._record(
                     state,
@@ -317,7 +400,18 @@ class VoiceSessionService:
                         "duration_seconds": synthesis.duration_seconds,
                         "first_audio_seconds": synthesis.first_audio_seconds,
                         "total_seconds": synthesis.total_seconds,
+                        "agent_response_to_first_audio_ms": tts_ms,
+                        "speech_end_to_first_audio_ms": total_ms,
+                        "latency": state.latest_latency.as_dict(),
                     },
+                )
+            )
+            emitted.append(
+                self._record(
+                    state,
+                    VoiceEventType.TELEMETRY,
+                    generation_id=generation_id,
+                    payload=state.latest_latency.as_dict(),
                 )
             )
         return emitted

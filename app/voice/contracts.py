@@ -35,8 +35,27 @@ class VoiceEventType(StrEnum):
     RESPONSE_AUDIO_DELTA = "response.audio.delta"
     RESPONSE_AUDIO_DONE = "response.audio.done"
     RESPONSE_CANCELLED = "response.cancelled"
+    TELEMETRY = "telemetry"
     SESSION_ERROR = "session.error"
     SESSION_ENDED = "session.ended"
+
+
+@dataclass(frozen=True)
+class TurnLatencyMetrics:
+    """Measured per-turn latency telemetry in milliseconds."""
+
+    speech_end_to_transcript_ms: float | None = None
+    transcript_to_agent_response_ms: float | None = None
+    agent_response_to_first_audio_ms: float | None = None
+    speech_end_to_first_audio_ms: float | None = None
+
+    def as_dict(self) -> dict[str, float | None]:
+        return {
+            "speech_end_to_transcript_ms": self.speech_end_to_transcript_ms,
+            "transcript_to_agent_response_ms": self.transcript_to_agent_response_ms,
+            "agent_response_to_first_audio_ms": self.agent_response_to_first_audio_ms,
+            "speech_end_to_first_audio_ms": self.speech_end_to_first_audio_ms,
+        }
 
 
 class AudioEncoding(StrEnum):

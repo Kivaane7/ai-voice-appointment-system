@@ -492,6 +492,7 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                                             "peak": round(peak, 6),
                                         },
                                     )
+                                    await send_webrtc_audio_status("normalized_audio_signal")
                         events = await asyncio.to_thread(
                             _process_audio_frame_sync,
                             voice_service,

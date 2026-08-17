@@ -827,6 +827,149 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
+   VOICE DIAGNOSTICS & LATENCY CARD
+──────────────────────────────────────── */
+.voice-diagnostics-card {
+  margin-top: 14px;
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-card);
+  border-radius: 18px;
+  padding: 10px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  box-shadow: 0 2px 8px rgba(44, 23, 106, 0.03);
+}
+
+.voice-diagnostics-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-primary);
+  user-select: none;
+  list-style: none;
+}
+
+.voice-diagnostics-summary::-webkit-details-marker {
+  display: none;
+}
+
+.diagnostics-title {
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.diagnostics-toggle-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.voice-diagnostics-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(113, 64, 232, 0.08);
+}
+
+.diagnostics-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.diag-item {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  border: 1px solid rgba(113, 64, 232, 0.06);
+  border-radius: 10px;
+  padding: 6px 8px;
+}
+
+.diag-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 2px;
+}
+
+.diag-val {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.diag-val.diag-ready,
+.diag-val.diag-detected,
+.diag-val.diag-connected,
+.diag-val.diag-playing,
+.diag-val.diag-responded {
+  color: var(--color-success);
+}
+
+.diag-val.diag-waiting,
+.diag-val.diag-connecting,
+.diag-val.diag-thinking,
+.diag-val.diag-transcribing {
+  color: var(--accent);
+}
+
+.diag-val.diag-error,
+.diag-val.diag-blocked,
+.diag-val.diag-failed {
+  color: var(--color-error);
+}
+
+.telemetry-section {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(113, 64, 232, 0.1);
+}
+
+.telemetry-heading {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.telem-item {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-card);
+  border: 1px solid rgba(113, 64, 232, 0.06);
+  border-radius: 10px;
+  padding: 6px 8px;
+}
+
+.telem-label {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.telem-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.telem-item.telem-total .telem-val {
+  color: var(--accent);
+}
+
+/* ────────────────────────────────────────
    RESPONSIVE DESIGN (DESKTOP & LAPTOP)
 ──────────────────────────────────────── */
 @media (max-height: 820px) {

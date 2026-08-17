@@ -103,6 +103,110 @@
   const muteLabel = document.getElementById("mute-label");
   const btnNewChat = document.getElementById("btn-new-chat");
 
+  /* ── DOM — Voice Diagnostics & Telemetry ─────────────────── */
+  const diagMic = document.getElementById("diag-mic");
+  const diagSignal = document.getElementById("diag-signal");
+  const diagWebRtc = document.getElementById("diag-webrtc");
+  const diagServerAudio = document.getElementById("diag-server-audio");
+  const diagVad = document.getElementById("diag-vad");
+  const diagStt = document.getElementById("diag-stt");
+  const diagAgent = document.getElementById("diag-agent");
+  const diagAudioOut = document.getElementById("diag-audio-out");
+
+  const diagLatStt = document.getElementById("diag-lat-stt");
+  const diagLatAgent = document.getElementById("diag-lat-agent");
+  const diagLatTts = document.getElementById("diag-lat-tts");
+  const diagLatTotal = document.getElementById("diag-lat-total");
+
+  let realtimeSignalAnalyser = null;
+  let realtimeSignalInterval = null;
+
+  function setDiagnostic(key, text, className) {
+    let el = null;
+    if (key === "mic") el = diagMic;
+    else if (key === "signal") el = diagSignal;
+    else if (key === "webrtc") el = diagWebRtc;
+    else if (key === "server_audio") el = diagServerAudio;
+    else if (key === "vad") el = diagVad;
+    else if (key === "stt") el = diagStt;
+    else if (key === "agent") el = diagAgent;
+    else if (key === "audio_out") el = diagAudioOut;
+
+    if (!el) return;
+    el.textContent = text;
+    el.className = "diag-val" + (className ? " " + className : "");
+  }
+
+  function setTurnLatency(metrics) {
+    if (!metrics) return;
+    const formatMs = function (val) {
+      if (val === null || val === undefined || isNaN(val)) return "—";
+      if (val >= 1000) return (val / 1000).toFixed(2) + " s";
+      return Math.round(val) + " ms";
+    };
+    if (diagLatStt) diagLatStt.textContent = formatMs(metrics.speech_end_to_transcript_ms);
+    if (diagLatAgent) diagLatAgent.textContent = formatMs(metrics.transcript_to_agent_response_ms);
+    if (diagLatTts) diagLatTts.textContent = formatMs(metrics.agent_response_to_first_audio_ms);
+    if (diagLatTotal) diagLatTotal.textContent = formatMs(metrics.speech_end_to_first_audio_ms);
+  }
+
+  function resetDiagnostics() {
+    setDiagnostic("mic", "READY", "diag-ready");
+    setDiagnostic("signal", "WAITING", "diag-waiting");
+    setDiagnostic("webrtc", "IDLE", "diag-idle");
+    setDiagnostic("server_audio", "WAITING", "diag-waiting");
+    setDiagnostic("vad", "IDLE", "diag-idle");
+    setDiagnostic("stt", "WAITING", "diag-waiting");
+    setDiagnostic("agent", "WAITING", "diag-waiting");
+    setDiagnostic("audio_out", "WAITING", "diag-waiting");
+  }
+
+  function startMicrophoneSignalMonitor(stream) {
+    stopMicrophoneSignalMonitor();
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      realtimeSignalAnalyser = new AudioContextClass();
+      const source = realtimeSignalAnalyser.createMediaStreamSource(stream);
+      const analyser = realtimeSignalAnalyser.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const buffer = new Uint8Array(analyser.frequencyBinCount);
+      realtimeSignalInterval = setInterval(function () {
+        if (!realtimeActive) {
+          stopMicrophoneSignalMonitor();
+          return;
+        }
+        analyser.getByteTimeDomainData(buffer);
+        let sum = 0;
+        for (let i = 0; i < buffer.length; i += 1) {
+          const norm = (buffer[i] - 128) / 128;
+          sum += norm * norm;
+        }
+        const rms = Math.sqrt(sum / buffer.length);
+        if (rms > 0.012) {
+          setDiagnostic("signal", "DETECTED", "diag-detected");
+        } else {
+          setDiagnostic("signal", "WAITING", "diag-waiting");
+        }
+      }, 200);
+    } catch (_) {
+      // Non-critical diagnostic feature
+    }
+  }
+
+  function stopMicrophoneSignalMonitor() {
+    if (realtimeSignalInterval) {
+      clearInterval(realtimeSignalInterval);
+      realtimeSignalInterval = null;
+    }
+    if (realtimeSignalAnalyser) {
+      try { realtimeSignalAnalyser.close(); } catch (_) {}
+      realtimeSignalAnalyser = null;
+    }
+  }
+
   /* ── Initial UI State ────────────────────────────────────── */
   if (loadingIndicator) {
     loadingIndicator.hidden = true;
@@ -552,6 +656,7 @@
       if (realtimeTransport === "webrtc") {
         isListening = true;
         manualListening = true;
+        setDiagnostic("webrtc", "CONNECTED", "diag-connected");
         setVoiceOrbState("listening", "Listening\u2026", "Web Call connected. Speak naturally.");
         showVoiceControls("listening");
       }
@@ -563,17 +668,22 @@
     };
     realtimeDataChannel.onclose = function () {
       if (realtimeTransport === "webrtc") {
+        setDiagnostic("webrtc", "DISCONNECTED", "diag-idle");
         setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
       }
+    };
+    realtimeDataChannel.onerror = function () {
+      setDiagnostic("webrtc", "ERROR", "diag-error");
     };
   }
 
   async function startRealtimeWebRtcCall() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.RTCPeerConnection) {
+      setDiagnostic("mic", "UNSUPPORTED", "diag-error");
       return false;
     }
-    if (realtimeStartInProgress) return true;
-    if (realtimeActive || realtimePeerConnection || realtimeSocket) {
+    if (realtimeStartInProgress || realtimeActive) return true;
+    if (realtimePeerConnection || realtimeSocket) {
       stopRealtimeWebCall();
     }
     realtimeStartInProgress = true;
@@ -581,21 +691,44 @@
     stopRealtimePlaybackForGeneration();
     realtimeActive = true;
     realtimeTransport = "webrtc";
+    setDiagnostic("webrtc", "CONNECTING", "diag-connecting");
+    setDiagnostic("mic", "PROMPT", "diag-waiting");
     setVoiceOrbState("connecting", "Connecting\u2026", "Requesting microphone permission.");
     showVoiceControls("listening");
-    realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+
+    try {
+      realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (err) {
+      realtimeStartInProgress = false;
+      realtimeActive = false;
+      if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+        setDiagnostic("mic", "BLOCKED", "diag-blocked");
+        showMicrophonePermissionWarning();
+      } else {
+        setDiagnostic("mic", "UNAVAILABLE", "diag-error");
+      }
+      setVoiceOrbState("idle", "Microphone unavailable", "Please grant microphone access or use Chat.");
+      showVoiceControls("idle");
+      throw err;
+    }
+
     const microphoneTracks = realtimeMediaStream.getAudioTracks();
     if (!microphoneTracks.length) {
       realtimeStartInProgress = false;
+      realtimeActive = false;
+      setDiagnostic("mic", "NO TRACK", "diag-error");
       throw new Error("No microphone audio track was provided by the browser.");
     }
+    setDiagnostic("mic", "LIVE", "diag-ready");
+    startMicrophoneSignalMonitor(realtimeMediaStream);
+
     realtimePeerConnection = new RTCPeerConnection();
     realtimePeerConnection.ondatachannel = function (event) {
       attachRealtimeDataChannel(event.channel);
@@ -614,12 +747,15 @@
       if (realtimePeerConnection.connectionState === "connected") {
         isListening = true;
         manualListening = true;
+        setDiagnostic("webrtc", "CONNECTED", "diag-connected");
         setVoiceOrbState("listening", "Listening\u2026", "Web Call connected. Speak naturally.");
         showVoiceControls("listening");
       } else if (realtimePeerConnection.connectionState === "connecting") {
+        setDiagnostic("webrtc", "CONNECTING", "diag-connecting");
         setVoiceOrbState("connecting", "Connecting\u2026", "Establishing the Web Call media path.");
       } else if (["failed", "closed", "disconnected"].includes(realtimePeerConnection.connectionState)) {
         realtimeActive = false;
+        setDiagnostic("webrtc", realtimePeerConnection.connectionState.toUpperCase(), "diag-idle");
         setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
       }
     };
@@ -628,14 +764,20 @@
       if (realtimePeerConnection.iceConnectionState === "connected" || realtimePeerConnection.iceConnectionState === "completed") {
         setVoiceOrbState("listening", "Listening\u2026", "Microphone media path is connected.");
       } else if (realtimePeerConnection.iceConnectionState === "failed") {
+        setDiagnostic("webrtc", "ICE FAILED", "diag-error");
         setVoiceOrbState("error", "Voice connection failed", "The browser could not establish the Web Call media path.");
       }
     };
     microphoneTracks.forEach(function (track) {
       if (track.readyState !== "live") {
         realtimeStartInProgress = false;
+        setDiagnostic("mic", "NOT LIVE", "diag-error");
         throw new Error("Microphone audio track is not live.");
       }
+      track.onended = function () {
+        setDiagnostic("mic", "ENDED", "diag-error");
+        stopRealtimeWebCall();
+      };
       realtimePeerConnection.addTrack(track, realtimeMediaStream);
     });
 
@@ -651,6 +793,7 @@
       }),
     });
     if (!response.ok) {
+      setDiagnostic("webrtc", "OFFER FAILED", "diag-error");
       throw new Error("WebRTC signaling failed with HTTP " + response.status);
     }
     const answer = await response.json();
@@ -711,10 +854,14 @@
     source.buffer = buffer;
     source.connect(realtimeAudioContext.destination);
     queuedAudioSources.push({ generationId: event.generation_id, source: source });
+    setDiagnostic("audio_out", "PLAYING", "diag-playing");
     source.onended = function () {
       queuedAudioSources = queuedAudioSources.filter(function (entry) {
         return entry.source !== source;
       });
+      if (!queuedAudioSources.length) {
+        setDiagnostic("audio_out", "READY", "diag-ready");
+      }
     };
     source.start();
   }
@@ -756,24 +903,35 @@
         currentThreadId = event.thread_id;
         sessionStorage.setItem(STORAGE_KEY_THREAD, event.thread_id);
       }
+      setDiagnostic("vad", "IDLE", "diag-idle");
       setVoiceOrbState("listening", "Listening…", "Speak naturally. Server VAD is listening.");
       showVoiceControls("listening");
     } else if (event.type === "session.updated") {
       if (event.status === "prepared") {
         setVoiceOrbState("listening", "Listening\u2026", "Speech stack is ready. Speak naturally.");
       } else if (event.status === "audio_track_received") {
+        setDiagnostic("server_audio", "TRACK RECEIVED", "diag-ready");
         setVoiceOrbState("listening", "Microphone connected", "Server received the browser audio track.");
       } else if (event.status === "first_audio_frame_received") {
+        setDiagnostic("server_audio", "RECEIVING", "diag-ready");
         setVoiceOrbState("listening", "Listening\u2026", "Server is receiving live microphone audio.");
       } else if (event.status === "audio_frames_received") {
+        setDiagnostic("server_audio", String(event.audio_frames_received || "") + " FRAMES", "diag-ready");
         setVoiceOrbState("listening", "Listening\u2026", "Server audio frame count: " + String(event.audio_frames_received || ""));
+      } else if (event.status === "normalized_audio_signal") {
+        setDiagnostic("server_audio", "SIGNAL OK", "diag-ready");
       } else if (event.status === "audio_track_ended") {
+        setDiagnostic("server_audio", "ENDED", "diag-idle");
         setVoiceOrbState("idle", "Microphone stopped", "Click Web call to reconnect.");
       }
     } else if (event.type === "speech_started") {
       stopRealtimePlaybackForGeneration(currentAudioGenerationId);
+      setDiagnostic("vad", "DETECTED", "diag-detected");
+      setDiagnostic("stt", "WAITING", "diag-waiting");
       setVoiceOrbState("listening", "Listening…", "I hear you. Keep speaking.");
     } else if (event.type === "speech_stopped") {
+      setDiagnostic("vad", "IDLE", "diag-idle");
+      setDiagnostic("stt", "TRANSCRIBING", "diag-transcribing");
       setVoiceOrbState("transcribing", "Transcribing…", "Converting your speech to text.");
     } else if (event.type === "transcript.final") {
       const text = event.text || "";
@@ -781,9 +939,12 @@
       if (messageInput) messageInput.value = text;
       updateVoiceTranscriptReview(text);
       appendMessage("You", text);
+      setDiagnostic("stt", "READY", "diag-ready");
+      setDiagnostic("agent", "THINKING", "diag-thinking");
       setVoiceOrbState("thinking", "Thinking…", "Your receptionist is checking the appointment system.");
     } else if (event.type === "response.created") {
       currentAudioGenerationId = event.generation_id;
+      setDiagnostic("agent", "THINKING", "diag-thinking");
       setVoiceOrbState("thinking", "Thinking…", "Preparing a response.");
     } else if (event.type === "response.text.done") {
       if (event.thread_id) {
@@ -791,16 +952,29 @@
         sessionStorage.setItem(STORAGE_KEY_THREAD, event.thread_id);
       }
       appendMessage("Receptionist", event.text || "");
+      setDiagnostic("agent", "RESPONDED", "diag-responded");
+      setDiagnostic("audio_out", "PREPARING", "diag-waiting");
       setVoiceOrbState("speaking", "Speaking…", "Playing server-generated assistant audio.");
     } else if (event.type === "response.audio.delta") {
       playRealtimeAudioDelta(event);
     } else if (event.type === "response.audio.done") {
+      setDiagnostic("audio_out", "READY", "diag-ready");
+      if (event.payload && event.payload.latency) {
+        setTurnLatency(event.payload.latency);
+      } else if (event.latency) {
+        setTurnLatency(event.latency);
+      }
       setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk again.");
+    } else if (event.type === "telemetry") {
+      setTurnLatency(event.payload || event);
     } else if (event.type === "response.cancelled") {
       stopRealtimePlaybackForGeneration(event.generation_id);
+      setDiagnostic("vad", "INTERRUPTED", "diag-waiting");
       setVoiceOrbState("interrupted", "Interrupted", "Listening for your new request.");
     } else if (event.type === "session.error") {
-      appendMessage("Notice", event.error || "Realtime voice error.");
+      appendMessage("Notice", event.error || (event.payload && event.payload.message) || "Realtime voice error.");
+      setDiagnostic("stt", "RECOVERED", "diag-idle");
+      setDiagnostic("audio_out", "RECOVERED", "diag-idle");
       setVoiceOrbState("error", "Voice error", event.error || "Please try again.");
     } else if (event.type === "session.ended") {
       setVoiceOrbState("idle", "Ready when you are", "Click Web call to start.");
@@ -809,13 +983,17 @@
 
   async function startRealtimeWebSocketCall() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.WebSocket) {
+      setDiagnostic("mic", "UNSUPPORTED", "diag-error");
       return false;
     }
+    if (realtimeStartInProgress || realtimeActive) return true;
+    realtimeStartInProgress = true;
     clearMicrophonePermissionWarning();
     stopRealtimePlaybackForGeneration();
     realtimeActive = true;
     realtimeTransport = "websocket";
     realtimeSequence = 0;
+    setDiagnostic("webrtc", "WS CONNECTING", "diag-connecting");
     realtimeSocket = new WebSocket(realtimeWsUrl());
     realtimeSocket.binaryType = "arraybuffer";
     realtimeSocket.onmessage = function (message) {
@@ -824,10 +1002,12 @@
       }
     };
     realtimeSocket.onerror = function () {
+      setDiagnostic("webrtc", "WS ERROR", "diag-error");
       setVoiceOrbState("error", "Disconnected", "Realtime Web Call connection failed.");
     };
     realtimeSocket.onclose = function () {
       realtimeActive = false;
+      setDiagnostic("webrtc", "WS CLOSED", "diag-idle");
       showVoiceControls("idle");
       setVoiceOrbState("idle", "Disconnected", "Click Web call to reconnect.");
     };
@@ -835,6 +1015,7 @@
       realtimeSocket.onopen = resolve;
       realtimeSocket.onerror = reject;
     });
+    setDiagnostic("webrtc", "WS CONNECTED", "diag-connected");
     realtimeSocket.send(JSON.stringify({
       type: "session.create",
       thread_id: currentThreadId || null,
@@ -847,9 +1028,12 @@
         autoGainControl: true,
       },
     });
+    setDiagnostic("mic", "LIVE", "diag-ready");
+    startMicrophoneSignalMonitor(realtimeMediaStream);
+
     realtimeAudioContext = new (window.AudioContext || window.webkitAudioContext)();
     if (realtimeAudioContext.audioWorklet) {
-      // AudioWorklet is the preferred production path; this first prototype
+      // AudioWorklet is the preferred production path; this prototype
       // uses ScriptProcessor fallback to avoid adding another UI/file surface.
     }
     realtimeSource = realtimeAudioContext.createMediaStreamSource(realtimeMediaStream);
@@ -862,12 +1046,16 @@
     realtimeProcessor.connect(realtimeAudioContext.destination);
     isListening = true;
     manualListening = true;
+    realtimeStartInProgress = false;
     setVoiceOrbState("connecting", "Connecting…", "Starting realtime Web Call.");
     showVoiceControls("listening");
     return true;
   }
 
   async function startRealtimeWebCall() {
+    if (realtimeActive || realtimeStartInProgress) {
+      return true;
+    }
     if (!preferWebSocketDebugTransport()) {
       try {
         if (await startRealtimeWebRtcCall()) return true;
@@ -885,6 +1073,7 @@
     realtimeTransport = null;
     isListening = false;
     manualListening = false;
+    stopMicrophoneSignalMonitor();
     stopRealtimePlaybackForGeneration();
     if (realtimeDataChannel && realtimeDataChannel.readyState === "open") {
       realtimeDataChannel.send(JSON.stringify({
@@ -924,6 +1113,7 @@
     realtimeSocket = null;
     realtimeVoiceSessionId = null;
     realtimeTransportConnectionId = null;
+    resetDiagnostics();
     showVoiceControls("idle");
   }
 
