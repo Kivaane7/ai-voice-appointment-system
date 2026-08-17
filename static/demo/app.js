@@ -10,6 +10,7 @@
 
   /* ── Constants ─────────────────────────────────────────── */
   const STORAGE_KEY_THREAD = "appointment_thread_id";
+  const STORAGE_KEY_TRANSCRIPT = "appointment_chat_transcript";
   const REQUEST_TIMEOUT_MS = 30000;
   const VOICE_LISTENING_TIMEOUT_MS = 45000;
   const AGENT_MESSAGE_ENDPOINT = "/agent/message";
@@ -18,7 +19,7 @@
   const REALTIME_SAMPLE_RATE = 16000;
 
   /* ── Application State ──────────────────────────────────── */
-  let currentThreadId = sessionStorage.getItem(STORAGE_KEY_THREAD) || null;
+  let currentThreadId = null;
   let isListening = false;
   let isMuted = false;
   let isSending = false;
@@ -402,10 +403,49 @@
   }
 
   /* ─────────────────────────────────────────────────────────
+     TRANSCRIPT PERSISTENCE & ISOLATION HELPERS
+  ───────────────────────────────────────────────────────── */
+
+  function saveTranscriptToStorage() {
+    if (!chatTranscript) return;
+    const items = [];
+    const bubbles = chatTranscript.querySelectorAll(".message-bubble");
+    bubbles.forEach(function (bubble) {
+      const senderEl = bubble.querySelector(".message-sender");
+      const textEl = bubble.querySelector(".message-text");
+      if (senderEl && textEl) {
+        items.push({
+          sender: senderEl.textContent,
+          text: textEl.textContent,
+        });
+      }
+    });
+    try {
+      if (items.length > 0) {
+        sessionStorage.setItem(STORAGE_KEY_TRANSCRIPT, JSON.stringify(items));
+      } else {
+        sessionStorage.removeItem(STORAGE_KEY_TRANSCRIPT);
+      }
+    } catch (_) {}
+  }
+
+  function loadTranscriptFromStorage() {
+    try {
+      const raw = sessionStorage.getItem(STORAGE_KEY_TRANSCRIPT);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /* ─────────────────────────────────────────────────────────
      APPEND MESSAGE — textContent only for XSS safety
   ───────────────────────────────────────────────────────── */
 
-  function appendMessage(sender, text) {
+  function appendMessage(sender, text, shouldSave) {
     if (!chatTranscript) return;
 
     const bubble = document.createElement("div");
@@ -424,9 +464,15 @@
     bubble.appendChild(textDiv);
     chatTranscript.appendChild(bubble);
 
-    // Hide suggestion chips once conversation starts
-    if (quickStartChips && chatTranscript.children.length >= 1) {
-      quickStartChips.style.display = "none";
+    // Hide suggestion chips once real interaction begins (more than 1 message or user message)
+    if (quickStartChips) {
+      if (chatTranscript.children.length > 1 || isUser) {
+        quickStartChips.style.display = "none";
+      }
+    }
+
+    if (shouldSave !== false) {
+      saveTranscriptToStorage();
     }
 
     scrollTranscriptToLatest();
@@ -1049,9 +1095,10 @@
     stopRealtimeWebCall();
     stopRecognitionFor("new-conversation");
 
-    // Clear thread
+    // Clear thread and transcript from session
     currentThreadId = null;
     sessionStorage.removeItem(STORAGE_KEY_THREAD);
+    sessionStorage.removeItem(STORAGE_KEY_TRANSCRIPT);
 
     // Reset UI
     if (chatTranscript) chatTranscript.textContent = "";
@@ -1102,10 +1149,35 @@
   recognition = initSpeechRecognition();
   showVoiceChannel("web");
 
-  if (chatTranscript && chatTranscript.children.length === 0) {
-    appendMessage("Receptionist",
-      "Hello! I'm your AI Appointment Receptionist. I can help you book, reschedule or cancel appointments, check services and availability, or view your appointments. How can I help you today?"
-    );
+  // Restore conversation if both thread_id and transcript exist, otherwise start genuinely fresh
+  const savedTranscript = loadTranscriptFromStorage();
+  const savedThreadId = sessionStorage.getItem(STORAGE_KEY_THREAD);
+
+  if (savedThreadId && savedTranscript && savedTranscript.length > 0) {
+    currentThreadId = savedThreadId;
+    if (chatTranscript) {
+      chatTranscript.textContent = "";
+      savedTranscript.forEach(function (item) {
+        appendMessage(item.sender, item.text, false);
+      });
+    }
+    if (quickStartChips && savedTranscript.length > 1) {
+      quickStartChips.style.display = "none";
+    }
+  } else {
+    // Stale or missing session parts: start genuinely fresh
+    currentThreadId = null;
+    sessionStorage.removeItem(STORAGE_KEY_THREAD);
+    sessionStorage.removeItem(STORAGE_KEY_TRANSCRIPT);
+    if (chatTranscript) {
+      chatTranscript.textContent = "";
+      appendMessage("Receptionist",
+        "Hello! I'm your AI Appointment Receptionist. I can help you book, reschedule or cancel appointments, check services and availability, or view your appointments. How can I help you today?"
+      );
+    }
+    if (quickStartChips) {
+      quickStartChips.style.display = "flex";
+    }
   }
 
   /* ─────────────────────────────────────────────────────────
