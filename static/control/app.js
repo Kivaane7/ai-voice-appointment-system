@@ -7,6 +7,11 @@ const REMINDER_SUMMARY_ENDPOINT = "/control/api/reminders/summary";
 const REMINDER_RECENT_ENDPOINT = "/control/api/reminders/recent";
 const CALENDAR_SUMMARY_ENDPOINT = "/control/api/calendar/summary";
 const CALENDAR_RECENT_ENDPOINT = "/control/api/calendar/recent";
+const OPERATIONS_SUMMARY_ENDPOINT = "/control/api/operations/summary";
+const CONVERSATIONS_RECENT_ENDPOINT = "/control/api/conversations/recent";
+const CONVERSATION_DETAIL_ENDPOINT = "/control/api/conversations";
+const FAILURES_ENDPOINT = "/control/api/operations/failures";
+const INTEGRATIONS_ENDPOINT = "/control/api/operations/integrations";
 
 const state = {
   loading: false,
@@ -53,6 +58,29 @@ function formatDate(value) {
     return value;
   }
   return date.toLocaleString();
+}
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function statusClass(status) {
+  const s = String(status).toLowerCase();
+  if (s === "booked" || s === "success" || s === "synced" || s === "sent") {
+    return "status-badge status-ready";
+  }
+  if (s === "failed" || s === "cancelled") {
+    return "status-badge status-error";
+  }
+  if (s === "requested" || s === "rescheduled" || s === "pending") {
+    return "status-badge status-warn";
+  }
+  return `status-badge status-${s}`;
 }
 
 function renderCategories(categories) {
@@ -137,10 +165,6 @@ async function loadHandoffs() {
   renderHandoffs(payload.handoffs);
 }
 
-function statusClass(status) {
-  return `status-badge status-${String(status).toLowerCase()}`;
-}
-
 function countFor(counts, status) {
   const row = counts.find(function (item) {
     return item.status === status;
@@ -148,13 +172,17 @@ function countFor(counts, status) {
   return row ? row.count : 0;
 }
 
+function renderReminderCounts(counts) {
+  byId("reminders-pending").textContent = String(countFor(counts, "PENDING"));
+  byId("reminders-sent").textContent = String(countFor(counts, "SENT"));
+  byId("reminders-failed").textContent = String(countFor(counts, "FAILED"));
+  byId("reminders-skipped").textContent = String(countFor(counts, "SKIPPED"));
+  byId("reminders-cancelled").textContent = String(countFor(counts, "CANCELLED"));
+}
+
 async function loadReminderSummary() {
   const payload = await fetchJson(REMINDER_SUMMARY_ENDPOINT);
-  byId("reminders-pending").textContent = String(countFor(payload.counts, "PENDING"));
-  byId("reminders-sent").textContent = String(countFor(payload.counts, "SENT"));
-  byId("reminders-failed").textContent = String(countFor(payload.counts, "FAILED"));
-  byId("reminders-skipped").textContent = String(countFor(payload.counts, "SKIPPED"));
-  byId("reminders-cancelled").textContent = String(countFor(payload.counts, "CANCELLED"));
+  renderReminderCounts(payload.counts);
   byId("scheduler-mode").textContent = payload.scheduler_integration;
   byId("scheduler-command").textContent = payload.trigger_command;
 }
@@ -162,24 +190,20 @@ async function loadReminderSummary() {
 function renderReminders(reminders) {
   const list = byId("reminder-list");
   if (!reminders || reminders.length === 0) {
-    list.innerHTML = '<div class="empty">No reminder or notification activity yet.</div>';
+    list.innerHTML = '<div class="empty">No reminder delivery activity recorded yet.</div>';
     return;
   }
   list.innerHTML = reminders
     .map(function (item) {
-      const provider = item.provider || "pending";
-      const providerId = item.provider_message_id || "\u2014";
       return `
         <section class="handoff-card reminder-card">
-          <h3><span class="${statusClass(item.status)}">${escapeHtml(item.status)}</span> ${escapeHtml(item.appointment_reference || "Appointment")}</h3>
+          <h3><span class="${statusClass(item.status)}">${escapeHtml(item.status)}</span> ${escapeHtml(item.appointment_reference || "Appointment")} \u00b7 ${escapeHtml(item.reminder_type)}</h3>
           <div class="handoff-meta">
-            <span>Type: ${escapeHtml(item.reminder_type)}</span>
-            <span>Channel/provider: ${escapeHtml(item.channel)} / ${escapeHtml(provider)}</span>
+            <span>Channel/provider: ${escapeHtml(item.channel)} / ${escapeHtml(item.provider || "\u2014")}</span>
             <span>Scheduled: ${escapeHtml(formatDate(item.scheduled_for))}</span>
-            <span>Sent: ${escapeHtml(formatDate(item.sent_at))}</span>
+            <span>Processed: ${escapeHtml(formatDate(item.processed_at))}</span>
             <span>Attempts: ${escapeHtml(item.attempt_count)}</span>
-            <span>Provider message: ${escapeHtml(providerId)}</span>
-            ${item.failure_reason ? `<span>Error: ${escapeHtml(item.failure_reason)}</span>` : ""}
+            ${item.failure_reason ? `<span>Failure: ${escapeHtml(item.failure_reason)}</span>` : ""}
           </div>
         </section>
       `;
@@ -192,11 +216,15 @@ async function loadRecentReminders() {
   renderReminders(payload.reminders);
 }
 
+function renderCalendarCounts(counts) {
+  byId("calendar-pending").textContent = String(countFor(counts, "PENDING"));
+  byId("calendar-synced").textContent = String(countFor(counts, "SYNCED"));
+  byId("calendar-failed").textContent = String(countFor(counts, "FAILED"));
+}
+
 async function loadCalendarSummary() {
   const payload = await fetchJson(CALENDAR_SUMMARY_ENDPOINT);
-  byId("calendar-pending").textContent = String(countFor(payload.counts, "PENDING"));
-  byId("calendar-synced").textContent = String(countFor(payload.counts, "SYNCED"));
-  byId("calendar-failed").textContent = String(countFor(payload.counts, "FAILED"));
+  renderCalendarCounts(payload.counts);
   byId("calendar-provider").textContent = payload.provider;
   byId("calendar-provider-status").textContent = payload.provider_status;
   byId("calendar-trigger").textContent = payload.trigger_command;
@@ -232,18 +260,150 @@ async function loadRecentCalendarSyncs() {
   renderCalendarSyncs(payload.syncs);
 }
 
+// ─── Operations Observability & Conversations ─────────────────────────────────
+
+async function loadOperationsSummary() {
+  const summary = await fetchJson(OPERATIONS_SUMMARY_ENDPOINT);
+  byId("metric-total-convs").textContent = String(summary.total_conversations);
+  byId("metric-active-handoffs").textContent = String(summary.active_handoffs);
+  byId("metric-booked").textContent = String(summary.booked_count);
+  byId("metric-rescheduled").textContent = String(summary.rescheduled_count);
+  byId("metric-cancelled").textContent = String(summary.cancelled_count);
+  byId("metric-failed-convs").textContent = String(summary.failed_interactions);
+}
+
+async function loadIntegrations() {
+  const payload = await fetchJson(INTEGRATIONS_ENDPOINT);
+  const container = byId("integration-pills");
+  if (!payload.integrations || payload.integrations.length === 0) {
+    container.innerHTML = '<span class="empty">No integration status available.</span>';
+    return;
+  }
+  container.innerHTML = payload.integrations
+    .map(function (item) {
+      return `
+        <span class="pill">
+          ${escapeHtml(item.name)}: <strong class="${statusClass(item.status)}">${escapeHtml(item.status)}</strong>
+          \u00b7 <span class="muted">${escapeHtml(item.details)}</span>
+        </span>
+      `;
+    })
+    .join("");
+}
+
+function renderConversations(conversations) {
+  const list = byId("conversation-list");
+  if (!conversations || conversations.length === 0) {
+    list.innerHTML = '<div class="empty">No conversations recorded yet.</div>';
+    return;
+  }
+  list.innerHTML = conversations
+    .map(function (item) {
+      return `
+        <section class="handoff-card clickable-card" data-thread-id="${escapeHtml(item.thread_id)}">
+          <h3>
+            <span class="${statusClass(item.outcome_type)}">${escapeHtml(item.outcome_type)}</span>
+            \u00b7 ${escapeHtml(item.channel)}
+            ${item.appointment_reference ? `\u00b7 <strong style="color:var(--accent);">${escapeHtml(item.appointment_reference)}</strong>` : ""}
+          </h3>
+          <p style="margin: 6px 0; font-size: 0.95rem;">${escapeHtml(item.summary || "General interaction.")}</p>
+          <div class="handoff-meta">
+            <span>Thread: ${escapeHtml(item.thread_id.substring(0, 8))}\u2026</span>
+            <span>Messages: ${escapeHtml(item.message_count)}</span>
+            <span>Last activity: ${escapeHtml(formatDate(item.last_activity_at))}</span>
+            ${item.customer_phone_masked ? `<span>Customer: ${escapeHtml(item.customer_phone_masked)}</span>` : ""}
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
+async function loadRecentConversations() {
+  const payload = await fetchJson(CONVERSATIONS_RECENT_ENDPOINT);
+  renderConversations(payload.conversations);
+}
+
+function renderFailures(failures) {
+  const list = byId("failure-list");
+  if (!failures || failures.length === 0) {
+    list.innerHTML = '<div class="empty">No recent operational failures detected.</div>';
+    return;
+  }
+  list.innerHTML = failures
+    .map(function (item) {
+      return `
+        <section class="handoff-card reminder-card">
+          <h3><span class="status-badge status-error">${escapeHtml(item.status)}</span> ${escapeHtml(item.component)} \u00b7 ${escapeHtml(item.failure_type)}</h3>
+          <div class="handoff-meta">
+            <span>Occurred: ${escapeHtml(formatDate(item.occurred_at))}</span>
+            ${item.reference ? `<span>Ref: ${escapeHtml(item.reference)}</span>` : ""}
+            <span style="color:var(--danger);">Error: ${escapeHtml(item.safe_error_message)}</span>
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
+async function loadRecentFailures() {
+  const payload = await fetchJson(FAILURES_ENDPOINT);
+  renderFailures(payload.failures);
+}
+
+async function openTranscriptModal(threadId) {
+  const modal = byId("transcript-modal");
+  const title = byId("modal-thread-title");
+  const meta = byId("modal-meta-info");
+  const messagesContainer = byId("modal-transcript-messages");
+
+  title.textContent = `Thread: ${threadId.substring(0, 12)}…`;
+  meta.innerHTML = '<span class="pill">Loading conversation detail…</span>';
+  messagesContainer.innerHTML = '<div class="empty">Loading safe messages…</div>';
+  modal.classList.add("active");
+  modal.setAttribute("aria-hidden", "false");
+
+  try {
+    const detail = await fetchJson(`${CONVERSATION_DETAIL_ENDPOINT}/${threadId}`);
+    meta.innerHTML = `
+      <span class="pill">Channel: <strong>${escapeHtml(detail.channel)}</strong></span>
+      <span class="pill">Outcome: <strong class="${statusClass(detail.outcome_type)}">${escapeHtml(detail.outcome_type)}</strong></span>
+      ${detail.appointment_reference ? `<span class="pill">Appointment: <strong>${escapeHtml(detail.appointment_reference)}</strong></span>` : ""}
+      ${detail.customer_phone_masked ? `<span class="pill">Customer: <strong>${escapeHtml(detail.customer_phone_masked)}</strong></span>` : ""}
+      <span class="pill">Started: <strong>${escapeHtml(formatDate(detail.started_at))}</strong></span>
+    `;
+
+    if (!detail.messages || detail.messages.length === 0) {
+      messagesContainer.innerHTML = '<div class="empty">No visible messages in this conversation.</div>';
+      return;
+    }
+
+    messagesContainer.innerHTML = detail.messages
+      .map(function (msg) {
+        const isUser = msg.role === "user";
+        const author = isUser ? "CUSTOMER" : "RECEPTIONIST";
+        return `
+          <div class="transcript-bubble ${isUser ? "user" : "assistant"}">
+            <span class="transcript-author">${author} \u00b7 ${escapeHtml(formatDate(msg.created_at))}</span>
+            <div>${escapeHtml(msg.content)}</div>
+          </div>
+        `;
+      })
+      .join("");
+  } catch (error) {
+    messagesContainer.innerHTML = `<div class="empty" style="color:var(--danger);">${escapeHtml(error.message)}</div>`;
+  }
+}
+
+function closeTranscriptModal() {
+  const modal = byId("transcript-modal");
+  modal.classList.remove("active");
+  modal.setAttribute("aria-hidden", "true");
+}
+
 async function mutateHandoff(id, action) {
   await fetchJson(`${HANDOFFS_ENDPOINT}/${id}/${action}`, { method: "POST" });
   await loadHandoffs();
-}
-
-function escapeHtml(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
 }
 
 async function refreshAll() {
@@ -254,6 +414,10 @@ async function refreshAll() {
   setStatus("loading", "Loading");
   try {
     await Promise.all([
+      loadOperationsSummary(),
+      loadIntegrations(),
+      loadRecentConversations(),
+      loadRecentFailures(),
       loadKnowledgeStatus(),
       loadHandoffs(),
       loadReminderSummary(),
@@ -267,22 +431,43 @@ async function refreshAll() {
     byId("handoff-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     byId("reminder-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     byId("calendar-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+    byId("conversation-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+    byId("failure-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   } finally {
     state.loading = false;
   }
 }
 
 document.addEventListener("DOMContentLoaded", function () {
+  byId("btn-refresh-operations").addEventListener("click", refreshAll);
+  byId("btn-refresh-conversations").addEventListener("click", refreshAll);
+  byId("btn-refresh-failures").addEventListener("click", refreshAll);
   byId("btn-refresh-knowledge").addEventListener("click", refreshAll);
   byId("btn-refresh-handoffs").addEventListener("click", refreshAll);
   byId("btn-refresh-reminders").addEventListener("click", refreshAll);
   byId("btn-refresh-calendar").addEventListener("click", refreshAll);
+
+  byId("btn-close-modal").addEventListener("click", closeTranscriptModal);
+  byId("transcript-modal").addEventListener("click", function (event) {
+    if (event.target === this) {
+      closeTranscriptModal();
+    }
+  });
+
+  byId("conversation-list").addEventListener("click", function (event) {
+    const card = event.target.closest("[data-thread-id]");
+    if (card) {
+      openTranscriptModal(card.dataset.threadId);
+    }
+  });
+
   byId("btn-test-knowledge").addEventListener("click", function () {
     testKnowledge().catch(function (error) {
       setStatus("error", "Error");
       byId("knowledge-result").textContent = error.message;
     });
   });
+
   byId("handoff-list").addEventListener("click", function (event) {
     const button = event.target.closest("button[data-action]");
     if (!button) {
@@ -294,5 +479,6 @@ document.addEventListener("DOMContentLoaded", function () {
       byId("handoff-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     });
   });
+
   refreshAll();
 });

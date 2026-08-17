@@ -11,6 +11,7 @@ from app.db.session import require_database_url
 def test_minimal_ai_tables_are_registered() -> None:
     assert set(Base.metadata.tables) == {
         "ai_conversations", "ai_messages", "ai_events",
+        "conversation_outcomes",
         "human_handoffs",
         "organisations", "users",
         "locations", "services", "staff", "staff_services",
@@ -19,6 +20,7 @@ def test_minimal_ai_tables_are_registered() -> None:
         "appointment_operations", "appointment_reminders", "calendar_syncs",
         "knowledge_documents", "knowledge_chunks",
     }
+
 
 
 def test_ai_child_tables_cascade_on_conversation_delete() -> None:

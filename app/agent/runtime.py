@@ -19,6 +19,7 @@ from app.services.cancellation import CancellationExecutionService
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.handoff import HumanHandoffService
 from app.services.knowledge import KnowledgeService
+from app.services.outcomes import ConversationOutcomeService
 from app.services.rescheduling import RescheduleExecutionService
 from app.services.rescheduling_conversation import RescheduleConversationService
 from app.voice.providers import (
@@ -105,6 +106,9 @@ def create_agent_runtime(
                 organisation_slug=settings.demo_organisation_slug,
                 business_timezone=settings.demo_business_timezone,
                 result_limit=settings.catalog_result_limit,
+            ),
+            outcome_service=ConversationOutcomeService(
+                organisation_slug=settings.demo_organisation_slug,
             ),
         )
         voice_session_service = VoiceSessionService(

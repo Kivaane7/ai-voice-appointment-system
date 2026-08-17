@@ -16,8 +16,17 @@ from app.db.session import get_db_session
 from app.services.calendar_sync import CalendarSyncService
 from app.services.handoff import HumanHandoffError, HumanHandoffService
 from app.services.knowledge import KnowledgeAnswer, KnowledgeService
+from app.services.outcomes import (
+    ConversationOutcomeService,
+    IntegrationStatusItem,
+    OperationalFailureItem,
+    OperationsSummary,
+    SafeConversationDetail,
+    SafeConversationItem,
+)
 
 router = APIRouter(prefix="/control/api", tags=["control"])
+
 
 
 class HandoffSummary(BaseModel):
@@ -128,6 +137,18 @@ class CalendarSyncListResponse(BaseModel):
     syncs: list[CalendarSyncItem]
 
 
+class ConversationListResponse(BaseModel):
+    conversations: list[SafeConversationItem]
+
+
+class OperationsFailuresResponse(BaseModel):
+    failures: list[OperationalFailureItem]
+
+
+class IntegrationListResponse(BaseModel):
+    integrations: list[IntegrationStatusItem]
+
+
 def get_handoff_service(request: Request) -> HumanHandoffService:
     settings = request.app.state.settings
     return HumanHandoffService(organisation_slug=settings.demo_organisation_slug)
@@ -139,6 +160,65 @@ def get_knowledge_service(request: Request) -> KnowledgeService:
         organisation_slug=settings.demo_organisation_slug,
         top_k=settings.catalog_result_limit,
     )
+
+
+def get_outcome_service(request: Request) -> ConversationOutcomeService:
+    settings = request.app.state.settings
+    return ConversationOutcomeService(organisation_slug=settings.demo_organisation_slug)
+
+
+@router.get("/conversations/recent", response_model=ConversationListResponse)
+def list_recent_conversations(
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[ConversationOutcomeService, Depends(get_outcome_service)],
+    limit: int = 20,
+) -> ConversationListResponse:
+    conversations = service.list_recent_conversations(session=session, limit=limit)
+    return ConversationListResponse(conversations=conversations)
+
+
+@router.get("/conversations/{thread_id}", response_model=SafeConversationDetail)
+def get_conversation_detail(
+    thread_id: str,
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[ConversationOutcomeService, Depends(get_outcome_service)],
+) -> SafeConversationDetail:
+    detail = service.get_conversation_detail(session=session, thread_id=thread_id)
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Conversation thread was not found.",
+        )
+    return detail
+
+
+@router.get("/operations/summary", response_model=OperationsSummary)
+def get_operations_summary(
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[ConversationOutcomeService, Depends(get_outcome_service)],
+) -> OperationsSummary:
+    return service.get_operations_summary(session=session)
+
+
+@router.get("/operations/failures", response_model=OperationsFailuresResponse)
+def list_recent_failures(
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[ConversationOutcomeService, Depends(get_outcome_service)],
+    limit: int = 10,
+) -> OperationsFailuresResponse:
+    failures = service.get_recent_failures(session=session, limit=limit)
+    return OperationsFailuresResponse(failures=failures)
+
+
+@router.get("/operations/integrations", response_model=IntegrationListResponse)
+def list_integrations(
+    request: Request,
+) -> IntegrationListResponse:
+    integrations = ConversationOutcomeService.get_integration_statuses(
+        request.app.state.settings
+    )
+    return IntegrationListResponse(integrations=integrations)
+
 
 
 @router.get("/knowledge/status", response_model=KnowledgeStatusResponse)

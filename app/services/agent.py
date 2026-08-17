@@ -29,6 +29,7 @@ from app.services.conversation_boundaries import appointment_scope_boundary_resp
 from app.services.display_formatting import friendly_date, friendly_time
 from app.services.handoff import HumanHandoffService
 from app.services.knowledge import KnowledgeService
+from app.services.outcomes import ConversationOutcomeService
 from app.services.rescheduling_conversation import RescheduleConversationService
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ class ConversationAgentService:
         knowledge_service: KnowledgeService | None = None,
         handoff_service: HumanHandoffService | None = None,
         reschedule_conversation: RescheduleConversationService | None = None,
+        outcome_service: ConversationOutcomeService | None = None,
     ) -> None:
         self._graph = graph
         self._provider = provider
@@ -90,6 +92,7 @@ class ConversationAgentService:
         self._knowledge_service = knowledge_service
         self._handoff_service = handoff_service
         self._reschedule_conversation = reschedule_conversation
+        self._outcome_service = outcome_service
 
     @staticmethod
     def _resolve_conversation(
@@ -340,6 +343,16 @@ class ConversationAgentService:
             reason="CUSTOMER_REQUESTED_HUMAN",
             context_summary=message,
         )
+        if self._outcome_service is not None:
+            self._outcome_service.record_outcome(
+                session,
+                thread_id=conversation.thread_id,
+                outcome_type="HANDOFF_REQUESTED",
+                status="SUCCESS",
+                summary="Customer requested human assistance.",
+                handoff_id=result.handoff.id,
+                idempotency_key=f"outcome_handoff_{result.handoff.id}_{conversation.thread_id}",
+            )
         prefix = (
             "I've requested assistance from a member of the team."
             if result.created
@@ -1313,6 +1326,52 @@ class ConversationAgentService:
                 )
         conversation.status = "completed"
         event.status = "succeeded"
+
+        # Record outcome safely if outcome service is available
+        if self._outcome_service is not None:
+            last_op = graph_output.get("last_operation_result")
+            if isinstance(last_op, dict):
+                op_type = last_op.get("operation_type")
+                if op_type == "BOOK" and last_op.get("status") in {"SUCCESS", "ALREADY_EXECUTED"}:
+                    appt_id = last_op.get("appointment_id")
+                    ref = last_op.get("appointment_reference")
+                    summary = f"Booked appointment {ref}." if ref else "Booked appointment."
+                    self._outcome_service.record_outcome(
+                        session,
+                        thread_id=conversation.thread_id,
+                        outcome_type="BOOKED",
+                        status="SUCCESS",
+                        summary=summary,
+                        appointment_id=appt_id,
+                        idempotency_key=f"outcome_book_{appt_id}_{conversation.thread_id}",
+                    )
+                elif op_type == "CANCEL" and last_op.get("status") in {"SUCCESS", "ALREADY_EXECUTED"}:
+                    appt_id = last_op.get("appointment_id")
+                    ref = last_op.get("appointment_reference")
+                    summary = f"Cancelled appointment {ref}." if ref else "Cancelled appointment."
+                    self._outcome_service.record_outcome(
+                        session,
+                        thread_id=conversation.thread_id,
+                        outcome_type="CANCELLED",
+                        status="SUCCESS",
+                        summary=summary,
+                        appointment_id=appt_id,
+                        idempotency_key=f"outcome_cancel_{appt_id}_{conversation.thread_id}",
+                    )
+                elif op_type == "RESCHEDULE" and last_op.get("status") in {"SUCCESS", "ALREADY_EXECUTED"}:
+                    source_id = last_op.get("source_appointment_id")
+                    ref = last_op.get("replacement_reference")
+                    summary = f"Rescheduled appointment to {ref}." if ref else "Rescheduled appointment."
+                    self._outcome_service.record_outcome(
+                        session,
+                        thread_id=conversation.thread_id,
+                        outcome_type="RESCHEDULED",
+                        status="SUCCESS",
+                        summary=summary,
+                        appointment_id=source_id,
+                        idempotency_key=f"outcome_reschedule_{source_id}_{conversation.thread_id}",
+                    )
+
         session.commit()
 
         logger.info(

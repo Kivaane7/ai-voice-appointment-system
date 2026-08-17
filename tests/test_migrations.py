@@ -33,7 +33,8 @@ def make_alembic_config(*, output_buffer: StringIO | None = None) -> Config:
 
 def test_migration_chain_has_one_reviewed_head() -> None:
     scripts = ScriptDirectory.from_config(make_alembic_config())
-    assert scripts.get_current_head() == "a6b8c0d2e4f6"
+    assert scripts.get_current_head() == "b8e0f1a2c3d4"
+
 
 
 def test_initial_migration_renders_postgresql_sql() -> None:

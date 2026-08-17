@@ -27,6 +27,75 @@
       </header>
 
       <section class="grid">
+        <article class="panel panel-overview">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Operations Overview</p>
+              <h2>Session & domain summary</h2>
+            </div>
+            <button id="btn-refresh-operations" class="ghost">Refresh</button>
+          </div>
+
+          <dl class="metrics metrics-overview">
+            <div>
+              <dt>Total Conversations</dt>
+              <dd id="metric-total-convs">0</dd>
+            </div>
+            <div>
+              <dt>Active Handoffs</dt>
+              <dd id="metric-active-handoffs">0</dd>
+            </div>
+            <div>
+              <dt>Booked</dt>
+              <dd id="metric-booked">0</dd>
+            </div>
+            <div>
+              <dt>Rescheduled</dt>
+              <dd id="metric-rescheduled">0</dd>
+            </div>
+            <div>
+              <dt>Cancelled</dt>
+              <dd id="metric-cancelled">0</dd>
+            </div>
+            <div>
+              <dt>Interaction Failures</dt>
+              <dd id="metric-failed-convs">0</dd>
+            </div>
+          </dl>
+
+          <div id="integration-pills" class="scheduler-card">
+            Loading integration health…
+          </div>
+        </article>
+
+        <article class="panel panel-conversations">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Conversations & Outcomes</p>
+              <h2>Recent customer sessions</h2>
+            </div>
+            <button id="btn-refresh-conversations" class="ghost">Refresh</button>
+          </div>
+
+          <div id="conversation-list" class="handoff-list" aria-live="polite">
+            Loading recent conversations…
+          </div>
+        </article>
+
+        <article class="panel panel-issues">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">System Health</p>
+              <h2>Recent operational issues</h2>
+            </div>
+            <button id="btn-refresh-failures" class="ghost">Refresh</button>
+          </div>
+
+          <div id="failure-list" class="handoff-list" aria-live="polite">
+            Loading operational issues…
+          </div>
+        </article>
+
         <article class="panel panel-knowledge">
           <div class="panel-heading">
             <div>
@@ -112,12 +181,12 @@
           </dl>
 
           <div class="scheduler-card">
-            <span class="pill">Scheduler integration: <strong id="scheduler-mode">â€”</strong></span>
-            <span class="pill">Trigger command: <strong id="scheduler-command">â€”</strong></span>
+            <span class="pill">Scheduler integration: <strong id="scheduler-mode">—</strong></span>
+            <span class="pill">Trigger command: <strong id="scheduler-command">—</strong></span>
           </div>
 
           <div id="reminder-list" class="handoff-list" aria-live="polite">
-            Loading reminder activityâ€¦
+            Loading reminder activity…
           </div>
         </article>
 
@@ -146,17 +215,36 @@
           </dl>
 
           <div class="scheduler-card">
-            <span class="pill">Provider: <strong id="calendar-provider">â€”</strong></span>
-            <span class="pill">Status: <strong id="calendar-provider-status">â€”</strong></span>
-            <span class="pill">Trigger: <strong id="calendar-trigger">â€”</strong></span>
+            <span class="pill">Provider: <strong id="calendar-provider">—</strong></span>
+            <span class="pill">Status: <strong id="calendar-provider-status">—</strong></span>
+            <span class="pill">Trigger: <strong id="calendar-trigger">—</strong></span>
           </div>
 
           <div id="calendar-list" class="handoff-list" aria-live="polite">
-            Loading calendar sync activityâ€¦
+            Loading calendar sync activity…
           </div>
         </article>
       </section>
     </main>
+
+    <!-- Safe Transcript Inspection Modal -->
+    <div id="transcript-modal" class="modal-backdrop" aria-hidden="true">
+      <div class="modal-card">
+        <div class="modal-header">
+          <div>
+            <p class="eyebrow">Safe Transcript Inspection</p>
+            <h2 id="modal-thread-title">Conversation Detail</h2>
+          </div>
+          <button id="btn-close-modal" class="ghost">Close</button>
+        </div>
+        <div class="modal-meta" id="modal-meta-info">
+          <!-- Metadata pills -->
+        </div>
+        <div class="transcript-messages" id="modal-transcript-messages">
+          <!-- Chronological safe user/assistant messages -->
+        </div>
+      </div>
+    </div>
 
     <script src="/control/app.js"></script>
   </body>

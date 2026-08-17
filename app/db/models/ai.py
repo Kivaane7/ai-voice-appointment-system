@@ -128,3 +128,74 @@ class AIEvent(Base):
     )
 
     conversation: Mapped[AIConversation] = relationship(back_populates="events")
+
+
+class ConversationOutcome(Base):
+    """Durable record of a customer interaction result."""
+
+    __tablename__ = "conversation_outcomes"
+    __table_args__ = (
+        CheckConstraint(
+            "channel IN ('CHAT', 'BROWSER_VOICE', 'WEBRTC', 'PHONE', 'SMS', 'WHATSAPP')",
+            name="valid_outcome_channel",
+        ),
+        CheckConstraint(
+            "outcome_type IN ('BOOKED', 'VIEWED_APPOINTMENT', 'CANCELLED', 'RESCHEDULED', "
+            "'INFORMATION_PROVIDED', 'HANDOFF_REQUESTED', 'ABANDONED', 'FAILED', 'NO_ACTION')",
+            name="valid_outcome_type",
+        ),
+        CheckConstraint(
+            "status IN ('SUCCESS', 'FAILED', 'ABANDONED', 'IN_PROGRESS')",
+            name="valid_outcome_status",
+        ),
+        UniqueConstraint("idempotency_key", name="uq_conversation_outcomes_idempotency_key"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ai_conversations.id", ondelete="SET NULL"),
+        index=True,
+    )
+    thread_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    channel: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="CHAT",
+        server_default="CHAT",
+    )
+    outcome_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="SUCCESS",
+        server_default="SUCCESS",
+        index=True,
+    )
+    summary: Mapped[str | None] = mapped_column(Text)
+    appointment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("appointments.id", ondelete="SET NULL"),
+        index=True,
+    )
+    handoff_id: Mapped[int | None] = mapped_column(
+        ForeignKey("human_handoffs.id", ondelete="SET NULL"),
+        index=True,
+    )
+    failure_code: Mapped[str | None] = mapped_column(String(64))
+    failure_reason: Mapped[str | None] = mapped_column(Text)
+    idempotency_key: Mapped[str] = mapped_column(String(180), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
