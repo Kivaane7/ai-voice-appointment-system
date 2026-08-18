@@ -10,12 +10,14 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
-from app.db.models.appointment import Appointment, AppointmentReminder
+from app.core.config import Settings, get_settings
+from app.db.models.appointment import Appointment, AppointmentReminder, Customer
 from app.services.notifications import (
     LogNotificationDeliveryAdapter,
     NotificationDeliveryResult,
     NotificationPayload,
+    SmtpEmailNotificationAdapter,
+    TwilioSmsNotificationAdapter,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,6 +39,8 @@ class ReminderDelivery:
     appointment_start: datetime
     channel: str
     reminder_type: str
+    recipient_phone: str | None = None
+    recipient_email: str | None = None
 
 
 class ReminderDeliveryAdapter:
@@ -52,23 +56,66 @@ class LogReminderDeliveryAdapter(ReminderDeliveryAdapter):
     def __init__(self) -> None:
         self._adapter = LogNotificationDeliveryAdapter()
 
-    def deliver(self, delivery: ReminderDelivery) -> NotificationDeliveryResult:
-        return self._adapter.deliver(
-            NotificationPayload(
-                notification_id=delivery.reminder_id,
-                organisation_id=delivery.organisation_id,
-                appointment_id=delivery.appointment_id,
-                appointment_reference=delivery.appointment_reference,
-                channel=delivery.channel,
-                notification_type=delivery.reminder_type,
-                subject="Appointment reminder",
-                body=(
-                    "Reminder: appointment "
-                    f"{delivery.appointment_reference} starts at "
-                    f"{delivery.appointment_start.isoformat()}."
-                ),
-            )
+    @staticmethod
+    def _notification_payload(delivery: ReminderDelivery) -> NotificationPayload:
+        return NotificationPayload(
+            notification_id=delivery.reminder_id,
+            organisation_id=delivery.organisation_id,
+            appointment_id=delivery.appointment_id,
+            appointment_reference=delivery.appointment_reference,
+            channel=delivery.channel,
+            notification_type=delivery.reminder_type,
+            subject="Appointment reminder",
+            body=(
+                "Reminder: appointment "
+                f"{delivery.appointment_reference} starts at "
+                f"{delivery.appointment_start.isoformat()}."
+            ),
+            recipient_phone=delivery.recipient_phone,
+            recipient_email=delivery.recipient_email,
         )
+
+    def deliver(self, delivery: ReminderDelivery) -> NotificationDeliveryResult:
+        return self._adapter.deliver(self._notification_payload(delivery))
+
+
+class ChannelBasedReminderDeliveryAdapter(ReminderDeliveryAdapter):
+    """Route reminder channels to the correct existing provider adapter."""
+
+    def __init__(self, *, settings: Settings | None = None) -> None:
+        self._settings = settings or get_settings()
+        self._log_adapter = LogReminderDeliveryAdapter()
+        self._email_adapter = SmtpEmailNotificationAdapter(settings=self._settings)
+        self._sms_adapter = TwilioSmsNotificationAdapter(settings=self._settings)
+
+    @staticmethod
+    def _notification_payload(delivery: ReminderDelivery) -> NotificationPayload:
+        return NotificationPayload(
+            notification_id=delivery.reminder_id,
+            organisation_id=delivery.organisation_id,
+            appointment_id=delivery.appointment_id,
+            appointment_reference=delivery.appointment_reference,
+            channel=delivery.channel,
+            notification_type=delivery.reminder_type,
+            subject="Appointment reminder",
+            body=(
+                "Reminder: appointment "
+                f"{delivery.appointment_reference} starts at "
+                f"{delivery.appointment_start.isoformat()}."
+            ),
+            recipient_phone=delivery.recipient_phone,
+            recipient_email=delivery.recipient_email,
+        )
+
+    def deliver(self, delivery: ReminderDelivery) -> NotificationDeliveryResult:
+        channel = str(delivery.channel).upper()
+        if channel == "LOG":
+            return self._log_adapter.deliver(delivery)
+        if channel == "EMAIL":
+            return self._email_adapter.deliver(self._notification_payload(delivery))
+        if channel == "SMS":
+            return self._sms_adapter.deliver(self._notification_payload(delivery))
+        raise ValueError(f"Unsupported reminder delivery channel: {delivery.channel}")
 
 
 @dataclass(frozen=True)
@@ -90,7 +137,7 @@ class ReminderService:
         now_factory: Callable[[], datetime] | None = None,
         lead_time: timedelta | None = None,
     ) -> None:
-        self._delivery_adapter = delivery_adapter or LogReminderDeliveryAdapter()
+        self._delivery_adapter = delivery_adapter or ChannelBasedReminderDeliveryAdapter()
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
         self._lead_time = lead_time
 
@@ -257,6 +304,12 @@ class ReminderService:
 
         try:
             reminder.attempt_count += 1
+            customer = session.scalar(
+                select(Customer).where(
+                    Customer.id == appointment.customer_id,
+                    Customer.organisation_id == appointment.organisation_id,
+                )
+            )
             result = self._delivery_adapter.deliver(
                 ReminderDelivery(
                     reminder_id=reminder.id,
@@ -267,6 +320,8 @@ class ReminderService:
                     appointment_start=appointment.start_time,
                     channel=reminder.channel,
                     reminder_type=reminder.reminder_type,
+                    recipient_phone=customer.phone if customer is not None else None,
+                    recipient_email=customer.email if customer is not None else None,
                 )
             )
         except Exception as exc:
