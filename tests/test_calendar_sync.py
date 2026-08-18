@@ -295,7 +295,16 @@ def test_missing_google_credentials_does_not_break_startup_or_chat() -> None:
         response = client.get("/health")
 
     assert response.status_code == 200
-    assert CalendarSyncService.provider_configured(Settings()) is False
+    assert (
+        CalendarSyncService.provider_configured(
+            Settings(
+                _env_file=None,
+                google_calendar_enabled=False,
+                google_calendar_credentials_file=None,
+            )
+        )
+        is False
+    )
 
 
 def test_google_adapter_uses_official_event_shape_with_mock_service() -> None:

@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from app.api.routes.agent import get_conversation_agent_service
 from app.api.routes.control import get_handoff_service, get_knowledge_service
+from app.core.config import Settings
 from app.db.models import (
     AIConversation,
     Appointment,
@@ -361,7 +362,14 @@ def test_control_calendar_summary_empty_state_reports_provider_setup() -> None:
     db = Session()
     _create_reminder_control_tables(db)
     _seed_org(db)
-    app = create_app(runtime_factory=lambda _: SimpleNamespace(close=lambda: None))
+    app = create_app(
+        settings=Settings(
+            _env_file=None,
+            google_calendar_enabled=False,
+            google_calendar_credentials_file=None,
+        ),
+        runtime_factory=lambda _: SimpleNamespace(close=lambda: None),
+    )
     app.dependency_overrides[get_db_session] = lambda: db
     app.dependency_overrides[get_conversation_agent_service] = lambda: object()
 

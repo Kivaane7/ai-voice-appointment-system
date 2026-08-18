@@ -12,6 +12,7 @@ dependencies = [
     "alembic>=1.18",
     "aiortc>=1.15,<2.0",
     "fastapi>=0.115",
+    "google-api-python-client>=2.0",
     "langchain-google-genai>=4.0",
     "langgraph>=1.0",
     "langgraph-checkpoint-postgres>=3.1.1,<4.0.0",
