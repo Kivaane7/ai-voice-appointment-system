@@ -139,10 +139,16 @@ class SpeechToTextAdapter(Protocol):
 class TextToSpeechAdapter(Protocol):
     """Provider-swappable TTS boundary."""
 
-    def synthesize(self, text: str, *, generation_id: int) -> SpeechSynthesisResult:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_session_id: str,
+        generation_id: int,
+    ) -> SpeechSynthesisResult:
         """Return audio frames for assistant text."""
 
-    def cancel(self, *, generation_id: int) -> None:
+    def cancel(self, *, voice_session_id: str, generation_id: int) -> None:
         """Cancel any pending generation if the provider supports it."""
 
 

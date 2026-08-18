@@ -76,14 +76,18 @@ class WebRTCAudioNormalizer:
 
         normalized: list[AudioFrame] = []
         for offset, resampled in enumerate(self._resampler.resample(frame)):
-            samples = np.asarray(resampled.to_ndarray())
-            if samples.ndim == 2:
-                samples = samples.reshape(-1)
+            if not getattr(resampled, "samples", 0):
+                continue
+            raw = np.asarray(resampled.to_ndarray())
+            if raw.ndim == 2:
+                # Resampler returned channels × samples (e.g. stereo).
+                # Downmix all channels to mono by averaging, then keep int16.
+                samples = raw.mean(axis=0).astype(np.int16).reshape(-1)
             else:
-                samples = samples.astype(np.int16, copy=False).reshape(-1)
+                samples = raw.astype(np.int16, copy=False).reshape(-1)
             normalized.append(
                 make_audio_frame(
-                    samples.astype(np.int16, copy=False).tobytes(),
+                    samples.tobytes(),
                     sequence=sequence + offset,
                     sample_rate=VOICE_SAMPLE_RATE,
                     channels=VOICE_CHANNELS,

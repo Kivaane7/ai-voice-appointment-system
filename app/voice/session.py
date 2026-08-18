@@ -360,7 +360,11 @@ class VoiceSessionService:
         if not self.is_generation_active(voice_session_id, generation_id):
             return []
         tts_started = time.perf_counter()
-        synthesis = self._text_to_speech.synthesize(text, generation_id=generation_id)
+        synthesis = self._text_to_speech.synthesize(
+            text,
+            voice_session_id=voice_session_id,
+            generation_id=generation_id,
+        )
         if not self.is_generation_active(voice_session_id, generation_id):
             return []
         tts_done = time.perf_counter()
@@ -468,7 +472,10 @@ class VoiceSessionService:
             )
 
         if self._text_to_speech is not None:
-            self._text_to_speech.cancel(generation_id=cancelled_generation)
+            self._text_to_speech.cancel(
+                voice_session_id=voice_session_id,
+                generation_id=cancelled_generation,
+            )
         state.invalidated_generation_ids.add(cancelled_generation)
         if state.generation_id == cancelled_generation:
             state.generation_id += 1

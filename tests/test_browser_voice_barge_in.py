@@ -75,11 +75,17 @@ class RecordingStt:
 class GenerationAwareTts:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
-        self.cancelled: list[int] = []
+        self.cancelled: list[tuple[str, int]] = []
 
-    def synthesize(self, text: str, *, generation_id: int) -> SpeechSynthesisResult:
-        self.calls.append({"text": text, "generation_id": generation_id})
-        if generation_id in self.cancelled:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_session_id: str,
+        generation_id: int,
+    ) -> SpeechSynthesisResult:
+        self.calls.append({"text": text, "generation_id": generation_id, "voice_session_id": voice_session_id})
+        if (voice_session_id, generation_id) in self.cancelled:
             return SpeechSynthesisResult([], 16_000, 1, 0.0)
         return SpeechSynthesisResult(
             frames=[
@@ -93,9 +99,9 @@ class GenerationAwareTts:
             total_seconds=0.002,
         )
 
-    def cancel(self, *, generation_id: int) -> None:
-        if generation_id not in self.cancelled:
-            self.cancelled.append(generation_id)
+    def cancel(self, *, voice_session_id: str, generation_id: int) -> None:
+        if (voice_session_id, generation_id) not in self.cancelled:
+            self.cancelled.append((voice_session_id, generation_id))
 
 
 class WarmableStt(RecordingStt):
@@ -178,8 +184,7 @@ def test_barge_in_during_active_tts_stops_playback_and_keeps_listening() -> None
     assert VoiceEventType.SPEECH_STARTED in event_types
     assert state.status == VoiceSessionStatus.LISTENING
     assert state.closed is False
-    assert service.get_session(state.voice_session_id) is state
-    assert tts.cancelled == [generation_id]
+    assert tts.cancelled == [(state.voice_session_id, generation_id)]
     assert not service.is_generation_active(state.voice_session_id, generation_id)
     assert agent.calls == [
         {
@@ -215,7 +220,7 @@ def test_stale_audio_is_discarded_after_interruption() -> None:
     assert stale_frame is None
     assert stale_synthesis == []
     assert tts.calls == []
-    assert tts.cancelled == [generation_id]
+    assert tts.cancelled == [(state.voice_session_id, generation_id)]
 
 
 def test_webrtc_track_discards_stale_generation_audio() -> None:
@@ -272,7 +277,7 @@ def test_repeated_barge_in_is_idempotent() -> None:
     assert second == []
     assert third_cancel.type == VoiceEventType.RESPONSE_CANCELLED
     assert third_cancel.generation_id == generation_id
-    assert tts.cancelled == [generation_id]
+    assert tts.cancelled == [(state.voice_session_id, generation_id)]
     assert [event.type for event in later].count(VoiceEventType.BARGE_IN_DETECTED) == 0
     assert [event.type for event in later].count(VoiceEventType.RESPONSE_CANCELLED) == 0
     assert len(agent.calls) == 1

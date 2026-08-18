@@ -86,10 +86,20 @@ class RecordingStt:
 class RecordingTts:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
-        self.cancelled: list[int] = []
+        self.cancelled: list[tuple[str, int]] = []
 
-    def synthesize(self, text: str, *, generation_id: int) -> SpeechSynthesisResult:
-        self.calls.append({"text": text, "generation_id": generation_id})
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_session_id: str,
+        generation_id: int,
+    ) -> SpeechSynthesisResult:
+        self.calls.append({
+            "text": text,
+            "voice_session_id": voice_session_id,
+            "generation_id": generation_id,
+        })
         return SpeechSynthesisResult(
             frames=[
                 make_audio_frame(
@@ -104,8 +114,8 @@ class RecordingTts:
             total_seconds=0.002,
         )
 
-    def cancel(self, *, generation_id: int) -> None:
-        self.cancelled.append(generation_id)
+    def cancel(self, *, voice_session_id: str, generation_id: int) -> None:
+        self.cancelled.append((voice_session_id, generation_id))
 
 
 class WarmableStt(RecordingStt):
@@ -237,7 +247,7 @@ def test_generation_cancellation_calls_tts_and_discards_stale_audio() -> None:
     )
 
     assert cancelled.type == VoiceEventType.RESPONSE_CANCELLED
-    assert runtime.tts.cancelled == [1]
+    assert runtime.tts.cancelled == [(state.voice_session_id, 1)]
     assert stale is None
 
 

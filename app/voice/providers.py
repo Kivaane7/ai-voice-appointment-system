@@ -212,7 +212,7 @@ class PocketTextToSpeech:
 
     def __init__(self, config: PocketTtsConfig | None = None) -> None:
         self.config = config or PocketTtsConfig()
-        self._cancelled_generations: set[int] = set()
+        self._cancelled_generations: set[tuple[str, int]] = set()
 
     def _load(self):
         if self._model is None:
@@ -226,8 +226,18 @@ class PocketTextToSpeech:
             )
         return self._model, self._voice_states[self.config.voice]
 
-    def synthesize(self, text: str, *, generation_id: int) -> SpeechSynthesisResult:
-        if generation_id in self._cancelled_generations:
+    def _cancelled_key(self, *, voice_session_id: str, generation_id: int) -> tuple[str, int]:
+        return (voice_session_id, generation_id)
+
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_session_id: str,
+        generation_id: int,
+    ) -> SpeechSynthesisResult:
+        cancelled_key = self._cancelled_key(voice_session_id=voice_session_id, generation_id=generation_id)
+        if cancelled_key in self._cancelled_generations:
             return SpeechSynthesisResult([], VOICE_SAMPLE_RATE, VOICE_CHANNELS, 0.0)
         started = time.perf_counter()
         model, voice_state = self._load()
@@ -240,7 +250,7 @@ class PocketTextToSpeech:
         ):
             if first_audio_seconds is None:
                 first_audio_seconds = time.perf_counter() - started
-            if generation_id in self._cancelled_generations:
+            if cancelled_key in self._cancelled_generations:
                 return SpeechSynthesisResult([], model.sample_rate, VOICE_CHANNELS, 0.0)
             samples = audio_tensor.detach().cpu().numpy().astype(np.float32)
             sample_count += samples.shape[0]
@@ -251,7 +261,7 @@ class PocketTextToSpeech:
                     sequence=index,
                 )
             )
-        if generation_id in self._cancelled_generations:
+        if cancelled_key in self._cancelled_generations:
             return SpeechSynthesisResult([], model.sample_rate, VOICE_CHANNELS, 0.0)
         return SpeechSynthesisResult(
             frames=frames,
@@ -262,5 +272,11 @@ class PocketTextToSpeech:
             total_seconds=time.perf_counter() - started,
         )
 
-    def cancel(self, *, generation_id: int) -> None:
-        self._cancelled_generations.add(generation_id)
+    def cancel(self, *, voice_session_id: str, generation_id: int) -> None:
+        cancelled_key = self._cancelled_key(voice_session_id=voice_session_id, generation_id=generation_id)
+        self._cancelled_generations.add(cancelled_key)
+        # Prune the set to prevent unbounded growth in long-running processes.
+        if len(self._cancelled_generations) > 512:
+            self._cancelled_generations = set(
+                sorted(self._cancelled_generations)[-256:]
+            )

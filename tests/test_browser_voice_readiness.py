@@ -82,7 +82,13 @@ class MockTTS:
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail
 
-    def synthesize(self, text: str, *, generation_id: int) -> SpeechSynthesisResult:
+    def synthesize(
+        self,
+        text: str,
+        *,
+        voice_session_id: str,
+        generation_id: int,
+    ) -> SpeechSynthesisResult:
         if self.fail:
             raise RuntimeError("TTS synthesis engine error")
         time.sleep(0.01)
@@ -97,7 +103,7 @@ class MockTTS:
             total_seconds=0.04,
         )
 
-    def cancel(self, *, generation_id: int) -> None:
+    def cancel(self, *, voice_session_id: str, generation_id: int) -> None:
         pass
 
     def close(self) -> None:
