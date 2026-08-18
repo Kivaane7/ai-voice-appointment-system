@@ -122,13 +122,26 @@ class WebRTCOutputAudioTrack(MediaStreamTrack):
     async def enqueue(self, *, generation_id: int, frame: AudioFrame) -> None:
         """Queue current-generation audio for browser playback."""
 
+        if generation_id in self._cancelled_generations:
+            return
         await self._queue.put((generation_id, frame))
 
     def cancel_generation(self, generation_id: int | None) -> None:
         """Drop stale queued audio for an interrupted generation."""
 
-        if generation_id is not None:
-            self._cancelled_generations.add(generation_id)
+        if generation_id is None:
+            return
+        self._cancelled_generations.add(generation_id)
+        retained: list[tuple[int, AudioFrame] | None] = []
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if item is None or item[0] not in self._cancelled_generations:
+                retained.append(item)
+        for item in retained:
+            self._queue.put_nowait(item)
 
     async def close_queue(self) -> None:
         await self._queue.put(None)

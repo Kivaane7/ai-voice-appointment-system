@@ -35,6 +35,7 @@ class VoiceEventType(StrEnum):
     RESPONSE_AUDIO_DELTA = "response.audio.delta"
     RESPONSE_AUDIO_DONE = "response.audio.done"
     RESPONSE_CANCELLED = "response.cancelled"
+    BARGE_IN_DETECTED = "barge_in.detected"
     TELEMETRY = "telemetry"
     SESSION_ERROR = "session.error"
     SESSION_ENDED = "session.ended"

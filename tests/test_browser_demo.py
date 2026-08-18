@@ -187,6 +187,8 @@ def test_demo_js_realtime_playback_is_generation_guarded() -> None:
         assert "function stopRealtimePlaybackForGeneration(generationId)" in js_text
         assert "event.generation_id !== currentAudioGenerationId" in js_text
         assert 'event.type === "response.cancelled"' in js_text
+        assert 'event.type === "barge_in.detected"' in js_text
+        assert "function invalidateRealtimeGeneration(generationId)" in js_text
 
 
 def test_demo_js_sessionstorage_handling() -> None:

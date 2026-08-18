@@ -44,6 +44,7 @@ class VoiceSessionState:
     transcript_ready_perf: float | None = None
     agent_ready_perf: float | None = None
     latest_latency: TurnLatencyMetrics | None = None
+    invalidated_generation_ids: set[int] = field(default_factory=set)
 
 
 class VoiceSessionService:
@@ -85,6 +86,8 @@ class VoiceSessionService:
         VoiceSessionStatus.INTERRUPTED: {
             VoiceSessionStatus.LISTENING,
             VoiceSessionStatus.IDLE,
+            VoiceSessionStatus.TRANSCRIBING,
+            VoiceSessionStatus.THINKING,
             VoiceSessionStatus.ENDED,
             VoiceSessionStatus.ERROR,
         },
@@ -218,7 +221,9 @@ class VoiceSessionService:
                 "transcript_to_agent_response_ms": agent_ms,
             },
         )
-        self._transition(state, VoiceSessionStatus.IDLE)
+        if self._text_to_speech is None:
+            self._complete_assistant_generation(state)
+            self._transition(state, VoiceSessionStatus.IDLE)
         return [final_event, created, done]
 
     def accept_audio_frame(
@@ -239,8 +244,7 @@ class VoiceSessionService:
         vad_events = state.vad.accept_audio(frame)
 
         if VoiceEventType.SPEECH_STARTED in vad_events:
-            if state.active_generation_id is not None:
-                emitted.append(self.cancel_active_response(voice_session_id))
+            emitted.extend(self.interrupt_for_barge_in(voice_session_id))
             state.utterance_buffer.clear()
             if state.status in {VoiceSessionStatus.IDLE, VoiceSessionStatus.INTERRUPTED}:
                 self.start_listening(voice_session_id)
@@ -315,6 +319,13 @@ class VoiceSessionService:
                                 payload={"message": f"Audio synthesis error: {str(tts_err)}"},
                             )
                         )
+                        if self.is_generation_active(
+                            voice_session_id,
+                            response_done.generation_id,
+                        ):
+                            self._complete_assistant_generation(state)
+                            if state.status == VoiceSessionStatus.SPEAKING:
+                                self._transition(state, VoiceSessionStatus.IDLE)
             else:
                 state.speech_stopped_perf = None
                 self.start_listening(voice_session_id)
@@ -346,8 +357,12 @@ class VoiceSessionService:
         if self._text_to_speech is None:
             return []
         state = self.get_session(voice_session_id)
+        if not self.is_generation_active(voice_session_id, generation_id):
+            return []
         tts_started = time.perf_counter()
         synthesis = self._text_to_speech.synthesize(text, generation_id=generation_id)
+        if not self.is_generation_active(voice_session_id, generation_id):
+            return []
         tts_done = time.perf_counter()
         first_audio_sec = (
             synthesis.first_audio_seconds
@@ -414,22 +429,56 @@ class VoiceSessionService:
                     payload=state.latest_latency.as_dict(),
                 )
             )
+            self._complete_assistant_generation(state)
+            if state.status == VoiceSessionStatus.SPEAKING:
+                self._transition(state, VoiceSessionStatus.IDLE)
         return emitted
+
+    def interrupt_for_barge_in(self, voice_session_id: str) -> list[VoiceEvent]:
+        """Stop assistant output when the customer starts speaking."""
+
+        state = self.get_session(voice_session_id)
+        if not self._is_assistant_output_active(state):
+            return []
+        barge_in = self._record(
+            state,
+            VoiceEventType.BARGE_IN_DETECTED,
+            generation_id=state.active_generation_id,
+            payload={"status": VoiceSessionStatus.INTERRUPTED.value},
+        )
+        cancelled = self.cancel_active_response(voice_session_id)
+        return [barge_in, cancelled]
 
     def cancel_active_response(self, voice_session_id: str) -> VoiceEvent:
         """Cancel active response generation and reject stale late output."""
 
         state = self.get_session(voice_session_id)
-        if self._text_to_speech is not None and state.active_generation_id is not None:
-            self._text_to_speech.cancel(generation_id=state.active_generation_id)
-        state.generation_id += 1
         cancelled_generation = state.active_generation_id
+        if cancelled_generation is None:
+            for event in reversed(state.events):
+                if event.type == VoiceEventType.RESPONSE_CANCELLED:
+                    if state.status != VoiceSessionStatus.INTERRUPTED:
+                        self._transition(state, VoiceSessionStatus.INTERRUPTED)
+                    return event
+            self._transition(state, VoiceSessionStatus.INTERRUPTED)
+            return self._record(
+                state,
+                VoiceEventType.RESPONSE_CANCELLED,
+                payload={"status": VoiceSessionStatus.INTERRUPTED.value},
+            )
+
+        if self._text_to_speech is not None:
+            self._text_to_speech.cancel(generation_id=cancelled_generation)
+        state.invalidated_generation_ids.add(cancelled_generation)
+        if state.generation_id == cancelled_generation:
+            state.generation_id += 1
         state.active_generation_id = None
         self._transition(state, VoiceSessionStatus.INTERRUPTED)
         return self._record(
             state,
             VoiceEventType.RESPONSE_CANCELLED,
             generation_id=cancelled_generation,
+            payload={"status": VoiceSessionStatus.INTERRUPTED.value},
         )
 
     def accept_response_text_delta(
@@ -441,9 +490,9 @@ class VoiceSessionService:
     ) -> VoiceEvent | None:
         """Accept current-generation text; ignore stale text."""
 
-        state = self.get_session(voice_session_id)
-        if state.active_generation_id != generation_id:
+        if not self.is_generation_active(voice_session_id, generation_id):
             return None
+        state = self.get_session(voice_session_id)
         return self._record(
             state,
             VoiceEventType.RESPONSE_TEXT_DELTA,
@@ -460,9 +509,9 @@ class VoiceSessionService:
     ) -> VoiceEvent | None:
         """Accept current-generation audio; ignore stale audio."""
 
-        state = self.get_session(voice_session_id)
-        if state.active_generation_id != generation_id:
+        if not self.is_generation_active(voice_session_id, generation_id):
             return None
+        state = self.get_session(voice_session_id)
         return self._record(
             state,
             VoiceEventType.RESPONSE_AUDIO_DELTA,
@@ -495,7 +544,19 @@ class VoiceSessionService:
         """Return whether a generation is still current."""
 
         state = self.get_session(voice_session_id)
-        return state.active_generation_id == generation_id
+        return (
+            state.active_generation_id == generation_id
+            and generation_id not in state.invalidated_generation_ids
+        )
+
+    def _is_assistant_output_active(self, state: VoiceSessionState) -> bool:
+        return (
+            state.active_generation_id is not None
+            and state.active_generation_id not in state.invalidated_generation_ids
+        )
+
+    def _complete_assistant_generation(self, state: VoiceSessionState) -> None:
+        state.active_generation_id = None
 
     def _new_generation(self, state: VoiceSessionState) -> int:
         state.generation_id += 1

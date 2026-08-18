@@ -46,6 +46,7 @@
   let realtimeTransport = null; // "webrtc" | "websocket" | null
   let realtimeStartInProgress = false;
   let currentAudioGenerationId = null;
+  let cancelledAudioGenerationIds = Object.create(null);
   let queuedAudioSources = [];
 
   /* ── DOM — Header ───────────────────────────────────────── */
@@ -815,6 +816,25 @@
     return true;
   }
 
+  function invalidateRealtimeGeneration(generationId) {
+    if (generationId == null) return;
+    cancelledAudioGenerationIds[generationId] = true;
+    if (currentAudioGenerationId === generationId) {
+      currentAudioGenerationId = null;
+    }
+    stopRealtimePlaybackForGeneration(generationId);
+    if (realtimeRemoteAudio) {
+      realtimeRemoteAudio.muted = true;
+    }
+  }
+
+  function unmuteRealtimeRemoteAudioForGeneration(generationId) {
+    if (generationId == null || cancelledAudioGenerationIds[generationId]) return;
+    if (realtimeRemoteAudio) {
+      realtimeRemoteAudio.muted = false;
+    }
+  }
+
   function stopRealtimePlaybackForGeneration(generationId) {
     queuedAudioSources.forEach(function (entry) {
       if (!generationId || entry.generationId === generationId) {
@@ -842,6 +862,8 @@
 
   function playRealtimeAudioDelta(event) {
     if (isMuted || !event.audio) return;
+    if (event.generation_id == null) return;
+    if (cancelledAudioGenerationIds[event.generation_id]) return;
     if (event.generation_id !== currentAudioGenerationId) return;
     if (!realtimeAudioContext) {
       realtimeAudioContext = new (window.AudioContext || window.webkitAudioContext)();
@@ -925,7 +947,7 @@
         setVoiceOrbState("idle", "Microphone stopped", "Click Web call to reconnect.");
       }
     } else if (event.type === "speech_started") {
-      stopRealtimePlaybackForGeneration(currentAudioGenerationId);
+      invalidateRealtimeGeneration(currentAudioGenerationId);
       setDiagnostic("vad", "DETECTED", "diag-detected");
       setDiagnostic("stt", "WAITING", "diag-waiting");
       setVoiceOrbState("listening", "Listening…", "I hear you. Keep speaking.");
@@ -944,6 +966,7 @@
       setVoiceOrbState("thinking", "Thinking…", "Your receptionist is checking the appointment system.");
     } else if (event.type === "response.created") {
       currentAudioGenerationId = event.generation_id;
+      unmuteRealtimeRemoteAudioForGeneration(event.generation_id);
       setDiagnostic("agent", "THINKING", "diag-thinking");
       setVoiceOrbState("thinking", "Thinking…", "Preparing a response.");
     } else if (event.type === "response.text.done") {
@@ -958,6 +981,11 @@
     } else if (event.type === "response.audio.delta") {
       playRealtimeAudioDelta(event);
     } else if (event.type === "response.audio.done") {
+      if (event.generation_id != null && cancelledAudioGenerationIds[event.generation_id]) return;
+      if (event.generation_id != null && event.generation_id !== currentAudioGenerationId) return;
+      if (event.generation_id === currentAudioGenerationId) {
+        currentAudioGenerationId = null;
+      }
       setDiagnostic("audio_out", "READY", "diag-ready");
       if (event.payload && event.payload.latency) {
         setTurnLatency(event.payload.latency);
@@ -967,9 +995,15 @@
       setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk again.");
     } else if (event.type === "telemetry") {
       setTurnLatency(event.payload || event);
+    } else if (event.type === "barge_in.detected") {
+      invalidateRealtimeGeneration(event.generation_id);
+      setDiagnostic("vad", "BARGE_IN_DETECTED", "diag-detected");
+      setDiagnostic("audio_out", "INTERRUPTED", "diag-waiting");
+      setVoiceOrbState("interrupted", "Interrupted", "Listening for your new request.");
     } else if (event.type === "response.cancelled") {
-      stopRealtimePlaybackForGeneration(event.generation_id);
+      invalidateRealtimeGeneration(event.generation_id);
       setDiagnostic("vad", "INTERRUPTED", "diag-waiting");
+      setDiagnostic("audio_out", "INTERRUPTED", "diag-waiting");
       setVoiceOrbState("interrupted", "Interrupted", "Listening for your new request.");
     } else if (event.type === "session.error") {
       appendMessage("Notice", event.error || (event.payload && event.payload.message) || "Realtime voice error.");
@@ -1113,6 +1147,8 @@
     realtimeSocket = null;
     realtimeVoiceSessionId = null;
     realtimeTransportConnectionId = null;
+    currentAudioGenerationId = null;
+    cancelledAudioGenerationIds = Object.create(null);
     resetDiagnostics();
     showVoiceControls("idle");
   }
