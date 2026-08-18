@@ -23,6 +23,8 @@ from app.services.outcomes import (
     OperationsSummary,
     SafeConversationDetail,
     SafeConversationItem,
+    SafeVoiceSessionDetail,
+    SafeVoiceSessionItem,
 )
 
 router = APIRouter(prefix="/control/api", tags=["control"])
@@ -141,6 +143,51 @@ class ConversationListResponse(BaseModel):
     conversations: list[SafeConversationItem]
 
 
+class VoiceLatencyResponse(BaseModel):
+    speech_end_to_transcript_ms: float | None
+    transcript_to_agent_response_ms: float | None
+    agent_response_to_first_audio_ms: float | None
+    speech_end_to_first_audio_ms: float | None
+
+
+class VoiceSessionSummary(BaseModel):
+    id: int
+    voice_session_id: str
+    thread_id: str | None
+    channel: str
+    status: str
+    outcome_type: str | None
+    outcome_status: str | None
+    started_at: str
+    ended_at: str | None
+    duration_seconds: float | None
+    interruption_count: int
+    latency: VoiceLatencyResponse
+    failure_category: str | None
+    failure_message: str | None
+
+
+class VoiceSessionDetailResponse(BaseModel):
+    id: int
+    voice_session_id: str
+    thread_id: str | None
+    channel: str
+    status: str
+    conversation_id: int | None
+    started_at: str
+    ended_at: str | None
+    duration_seconds: float | None
+    interruption_count: int
+    latency: VoiceLatencyResponse
+    failure_category: str | None
+    failure_message: str | None
+    outcome: dict | None
+
+
+class VoiceSessionListResponse(BaseModel):
+    sessions: list[VoiceSessionSummary]
+
+
 class OperationsFailuresResponse(BaseModel):
     failures: list[OperationalFailureItem]
 
@@ -190,6 +237,36 @@ def get_conversation_detail(
             detail="Conversation thread was not found.",
         )
     return detail
+
+
+@router.get("/voice-sessions/recent", response_model=VoiceSessionListResponse)
+def list_recent_voice_sessions(
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[ConversationOutcomeService, Depends(get_outcome_service)],
+    limit: int = 20,
+) -> VoiceSessionListResponse:
+    sessions = service.list_recent_voice_sessions(session=session, limit=limit)
+    return VoiceSessionListResponse(
+        sessions=[_voice_session_summary(item) for item in sessions]
+    )
+
+
+@router.get("/voice-sessions/{voice_session_id}", response_model=VoiceSessionDetailResponse)
+def get_voice_session_detail(
+    voice_session_id: str,
+    session: Annotated[Session, Depends(get_db_session)],
+    service: Annotated[ConversationOutcomeService, Depends(get_outcome_service)],
+) -> VoiceSessionDetailResponse:
+    detail = service.get_voice_session_detail(
+        session=session,
+        voice_session_id=voice_session_id,
+    )
+    if detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Voice session was not found.",
+        )
+    return _voice_session_detail(detail)
 
 
 @router.get("/operations/summary", response_model=OperationsSummary)
@@ -398,6 +475,44 @@ def _handoff_summary(handoff: HumanHandoff) -> HandoffSummary:
         customer_reference=handoff.customer_reference,
         callback_requested=handoff.callback_requested,
         context_summary=handoff.context_summary,
+    )
+
+
+def _voice_session_summary(item: SafeVoiceSessionItem) -> VoiceSessionSummary:
+    return VoiceSessionSummary(
+        id=item.id,
+        voice_session_id=item.voice_session_id,
+        thread_id=item.thread_id,
+        channel=item.channel,
+        status=item.status,
+        outcome_type=item.outcome_type,
+        outcome_status=item.outcome_status,
+        started_at=item.started_at,
+        ended_at=item.ended_at,
+        duration_seconds=item.duration_seconds,
+        interruption_count=item.interruption_count,
+        latency=VoiceLatencyResponse(**item.latency),
+        failure_category=item.failure_category,
+        failure_message=item.failure_message,
+    )
+
+
+def _voice_session_detail(item: SafeVoiceSessionDetail) -> VoiceSessionDetailResponse:
+    return VoiceSessionDetailResponse(
+        id=item.id,
+        voice_session_id=item.voice_session_id,
+        thread_id=item.thread_id,
+        channel=item.channel,
+        status=item.status,
+        conversation_id=item.conversation_id,
+        started_at=item.started_at,
+        ended_at=item.ended_at,
+        duration_seconds=item.duration_seconds,
+        interruption_count=item.interruption_count,
+        latency=VoiceLatencyResponse(**item.latency),
+        failure_category=item.failure_category,
+        failure_message=item.failure_message,
+        outcome=item.outcome,
     )
 
 

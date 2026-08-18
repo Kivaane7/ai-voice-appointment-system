@@ -109,6 +109,7 @@ def create_agent_runtime(
             ),
             outcome_service=ConversationOutcomeService(
                 organisation_slug=settings.demo_organisation_slug,
+                session_factory=get_session_factory(),
             ),
         )
         voice_session_service = VoiceSessionService(
@@ -116,6 +117,10 @@ def create_agent_runtime(
             vad_factory=SileroVoiceActivityDetector,
             speech_to_text=FasterWhisperSpeechToText(),
             text_to_speech=PocketTextToSpeech(),
+            observability=ConversationOutcomeService(
+                organisation_slug=settings.demo_organisation_slug,
+                session_factory=get_session_factory(),
+            ),
         )
         return AgentRuntime(
             service=service,

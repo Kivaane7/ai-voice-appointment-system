@@ -32,6 +32,7 @@ from app.db.models import (
     Service,
     Staff,
     User,
+    VoiceSession,
 )
 from app.db.session import get_db_session
 from app.main import create_app
@@ -224,6 +225,29 @@ def _outcome_session_factory():
                 failure_reason TEXT,
                 idempotency_key VARCHAR(180) NOT NULL UNIQUE,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS voice_sessions (
+                id INTEGER PRIMARY KEY,
+                organisation_id INTEGER NOT NULL,
+                conversation_id INTEGER,
+                final_outcome_id INTEGER,
+                voice_session_id VARCHAR(80) NOT NULL UNIQUE,
+                thread_id VARCHAR(128),
+                channel VARCHAR(32) NOT NULL DEFAULT 'WEBRTC',
+                status VARCHAR(32) NOT NULL DEFAULT 'IDLE',
+                interruption_count INTEGER NOT NULL DEFAULT 0,
+                duration_seconds FLOAT,
+                failure_category VARCHAR(64),
+                failure_message TEXT,
+                speech_end_to_transcript_ms FLOAT,
+                transcript_to_agent_response_ms FLOAT,
+                agent_response_to_first_audio_ms FLOAT,
+                speech_end_to_first_audio_ms FLOAT,
+                started_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+                ended_at DATETIME,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
             )
             """,

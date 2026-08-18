@@ -3,7 +3,8 @@
 import base64
 import time
 from dataclasses import dataclass, field
-from typing import Callable
+from datetime import datetime, timezone
+from typing import Callable, Protocol
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
@@ -26,6 +27,47 @@ class VoiceSessionError(RuntimeError):
     """Raised for controlled voice-session misuse."""
 
 
+class VoiceSessionObservability(Protocol):
+    """Durable, best-effort voice session observability boundary."""
+
+    def record_voice_session_started(
+        self,
+        *,
+        voice_session_id: str,
+        thread_id: str | None,
+        channel: str = "WEBRTC",
+        status: str = "IDLE",
+    ) -> None: ...
+
+    def update_voice_session(
+        self,
+        *,
+        voice_session_id: str,
+        thread_id: str | None = None,
+        status: str | None = None,
+        interruption_delta: int = 0,
+        latency: TurnLatencyMetrics | None = None,
+        failure_category: str | None = None,
+        failure_message: str | None = None,
+    ) -> None: ...
+
+    def finalize_voice_session(
+        self,
+        *,
+        voice_session_id: str,
+        thread_id: str | None,
+        status: str,
+        started_at: datetime | None,
+        ended_at: datetime | None = None,
+        interruption_count: int = 0,
+        latency: TurnLatencyMetrics | None = None,
+        failure_category: str | None = None,
+        failure_message: str | None = None,
+        had_user_text: bool = False,
+        had_assistant_text: bool = False,
+    ) -> None: ...
+
+
 @dataclass
 class VoiceSessionState:
     """Per-transport state mapped onto one appointment conversation thread."""
@@ -39,12 +81,20 @@ class VoiceSessionState:
     utterance_buffer: bytearray = field(default_factory=bytearray)
     vad: VoiceActivityDetector | None = None
     closed: bool = False
+    channel: str = "WEBRTC"
+    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    ended_at: datetime | None = None
     events: list[VoiceEvent] = field(default_factory=list)
     speech_stopped_perf: float | None = None
     transcript_ready_perf: float | None = None
     agent_ready_perf: float | None = None
     latest_latency: TurnLatencyMetrics | None = None
     invalidated_generation_ids: set[int] = field(default_factory=set)
+    interruption_count: int = 0
+    failure_category: str | None = None
+    failure_message: str | None = None
+    had_user_text: bool = False
+    had_assistant_text: bool = False
 
 
 class VoiceSessionService:
@@ -102,20 +152,29 @@ class VoiceSessionService:
         vad_factory: Callable[[], VoiceActivityDetector] | None = None,
         speech_to_text: SpeechToTextAdapter | None = None,
         text_to_speech: TextToSpeechAdapter | None = None,
+        observability: VoiceSessionObservability | None = None,
     ) -> None:
         self._agent_service = agent_service
         self._vad_factory = vad_factory
         self._speech_to_text = speech_to_text
         self._text_to_speech = text_to_speech
         self._sessions: dict[str, VoiceSessionState] = {}
+        self._closed_sessions: dict[str, VoiceSessionState] = {}
+        self._observability = observability
 
-    def create_session(self, *, thread_id: str | None = None) -> VoiceSessionState:
+    def create_session(
+        self,
+        *,
+        thread_id: str | None = None,
+        channel: str = "WEBRTC",
+    ) -> VoiceSessionState:
         """Create a transport voice session attached to an optional thread."""
 
         voice_session_id = str(uuid4())
         state = VoiceSessionState(
             voice_session_id=voice_session_id,
             thread_id=thread_id,
+            channel=channel,
             vad=self._vad_factory() if self._vad_factory else None,
         )
         self._sessions[voice_session_id] = state
@@ -124,6 +183,16 @@ class VoiceSessionService:
             VoiceEventType.SESSION_CREATED,
             payload={"status": state.status.value},
         )
+        if self._observability is not None:
+            try:
+                self._observability.record_voice_session_started(
+                    voice_session_id=voice_session_id,
+                    thread_id=thread_id,
+                    channel=channel,
+                    status=state.status.value,
+                )
+            except Exception:
+                pass
         return state
 
     def get_session(self, voice_session_id: str) -> VoiceSessionState:
@@ -183,6 +252,7 @@ class VoiceSessionService:
             VoiceEventType.TRANSCRIPT_FINAL,
             payload={"text": transcript, **(transcript_metadata or {})},
         )
+        state.had_user_text = True
 
         generation_id = self._new_generation(state)
         created = self._record(
@@ -201,6 +271,7 @@ class VoiceSessionService:
         agent_seconds = agent_done - agent_started
         state.agent_ready_perf = agent_done
         state.thread_id = result.thread_id
+        self._sync_observability(state)
         if not self.is_generation_active(voice_session_id, generation_id):
             return [final_event, created]
 
@@ -221,6 +292,7 @@ class VoiceSessionService:
                 "transcript_to_agent_response_ms": agent_ms,
             },
         )
+        state.had_assistant_text = True
         if self._text_to_speech is None:
             self._complete_assistant_generation(state)
             self._transition(state, VoiceSessionStatus.IDLE)
@@ -270,6 +342,13 @@ class VoiceSessionService:
                         payload={"message": f"Speech transcription error: {str(stt_err)}"},
                     )
                 )
+                state.failure_category = "STT_ERROR"
+                state.failure_message = f"Speech transcription error: {str(stt_err)}"
+                self._sync_observability(
+                    state,
+                    failure_category=state.failure_category,
+                    failure_message=state.failure_message,
+                )
                 self.start_listening(voice_session_id)
                 return emitted
 
@@ -318,6 +397,13 @@ class VoiceSessionService:
                                 VoiceEventType.SESSION_ERROR,
                                 payload={"message": f"Audio synthesis error: {str(tts_err)}"},
                             )
+                        )
+                        state.failure_category = "TTS_ERROR"
+                        state.failure_message = f"Audio synthesis error: {str(tts_err)}"
+                        self._sync_observability(
+                            state,
+                            failure_category=state.failure_category,
+                            failure_message=state.failure_message,
                         )
                         if self.is_generation_active(
                             voice_session_id,
@@ -397,6 +483,7 @@ class VoiceSessionService:
             agent_response_to_first_audio_ms=tts_ms,
             speech_end_to_first_audio_ms=total_ms,
         )
+        self._sync_observability(state, latency=state.latest_latency)
 
         emitted: list[VoiceEvent] = []
         for frame in synthesis.frames:
@@ -444,12 +531,14 @@ class VoiceSessionService:
         state = self.get_session(voice_session_id)
         if not self._is_assistant_output_active(state):
             return []
+        state.interruption_count += 1
         barge_in = self._record(
             state,
             VoiceEventType.BARGE_IN_DETECTED,
             generation_id=state.active_generation_id,
             payload={"status": VoiceSessionStatus.INTERRUPTED.value},
         )
+        self._sync_observability(state, interruption_delta=1)
         cancelled = self.cancel_active_response(voice_session_id)
         return [barge_in, cancelled]
 
@@ -532,15 +621,59 @@ class VoiceSessionService:
             },
         )
 
-    def close_session(self, voice_session_id: str) -> VoiceSessionState:
+    def close_session(
+        self,
+        voice_session_id: str,
+        *,
+        reason: str | None = None,
+    ) -> VoiceSessionState:
         """End and remove a voice session."""
 
-        state = self.get_session(voice_session_id)
+        state = self._sessions.get(voice_session_id)
+        if state is None:
+            closed = self._closed_sessions.get(voice_session_id)
+            if closed is None:
+                raise VoiceSessionError("Voice session was not found.")
+            return closed
         if state.status not in {VoiceSessionStatus.ENDED, VoiceSessionStatus.ERROR}:
             self._transition(state, VoiceSessionStatus.ENDED)
         state.closed = True
+        state.ended_at = datetime.now(timezone.utc)
         self._record(state, VoiceEventType.SESSION_ENDED)
+        self._finalize_observability(state)
         self._sessions.pop(voice_session_id, None)
+        self._closed_sessions[voice_session_id] = state
+        return state
+
+    def fail_session(
+        self,
+        voice_session_id: str,
+        *,
+        failure_category: str,
+        failure_message: str,
+    ) -> VoiceSessionState:
+        """Finalize a session as failed without throwing observability errors."""
+
+        state = self._sessions.get(voice_session_id)
+        if state is None:
+            closed = self._closed_sessions.get(voice_session_id)
+            if closed is None:
+                raise VoiceSessionError("Voice session was not found.")
+            return closed
+        state.failure_category = failure_category
+        state.failure_message = failure_message
+        if state.status != VoiceSessionStatus.ERROR:
+            self._transition(state, VoiceSessionStatus.ERROR)
+        self._record(
+            state,
+            VoiceEventType.SESSION_ERROR,
+            payload={"message": failure_message},
+        )
+        state.closed = True
+        state.ended_at = datetime.now(timezone.utc)
+        self._finalize_observability(state)
+        self._sessions.pop(voice_session_id, None)
+        self._closed_sessions[voice_session_id] = state
         return state
 
     def is_generation_active(
@@ -564,6 +697,50 @@ class VoiceSessionService:
 
     def _complete_assistant_generation(self, state: VoiceSessionState) -> None:
         state.active_generation_id = None
+
+    def _sync_observability(
+        self,
+        state: VoiceSessionState,
+        *,
+        interruption_delta: int = 0,
+        latency: TurnLatencyMetrics | None = None,
+        failure_category: str | None = None,
+        failure_message: str | None = None,
+    ) -> None:
+        if self._observability is None:
+            return
+        try:
+            self._observability.update_voice_session(
+                voice_session_id=state.voice_session_id,
+                thread_id=state.thread_id,
+                status=state.status.value,
+                interruption_delta=interruption_delta,
+                latency=latency,
+                failure_category=failure_category,
+                failure_message=failure_message,
+            )
+        except Exception:
+            pass
+
+    def _finalize_observability(self, state: VoiceSessionState) -> None:
+        if self._observability is None:
+            return
+        try:
+            self._observability.finalize_voice_session(
+                voice_session_id=state.voice_session_id,
+                thread_id=state.thread_id,
+                status=state.status.value,
+                started_at=state.started_at,
+                ended_at=state.ended_at,
+                interruption_count=state.interruption_count,
+                latency=state.latest_latency,
+                failure_category=state.failure_category,
+                failure_message=state.failure_message,
+                had_user_text=state.had_user_text,
+                had_assistant_text=state.had_assistant_text,
+            )
+        except Exception:
+            pass
 
     def _new_generation(self, state: VoiceSessionState) -> int:
         state.generation_id += 1
@@ -596,6 +773,7 @@ class VoiceSessionService:
             VoiceEventType.SESSION_UPDATED,
             payload={"status": target.value},
         )
+        self._sync_observability(state)
 
     def _record(
         self,

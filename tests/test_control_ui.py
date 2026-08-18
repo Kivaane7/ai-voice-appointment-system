@@ -35,9 +35,23 @@ from tests.test_handoff import _seed_org, _session_factory
 
 
 def _create_reminder_control_tables(db) -> None:
+    for table_name in (
+        "voice_sessions",
+        "conversation_outcomes",
+        "ai_conversations",
+        "calendar_syncs",
+        "appointment_reminders",
+        "appointments",
+        "customers",
+        "staff",
+        "services",
+        "locations",
+    ):
+        db.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
+
     for statement in (
         """
-        CREATE TABLE locations (
+        CREATE TABLE IF NOT EXISTS locations (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             name VARCHAR(255) NOT NULL,
@@ -47,7 +61,7 @@ def _create_reminder_control_tables(db) -> None:
         )
         """,
         """
-        CREATE TABLE services (
+        CREATE TABLE IF NOT EXISTS services (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             name VARCHAR(255) NOT NULL,
@@ -58,7 +72,7 @@ def _create_reminder_control_tables(db) -> None:
         )
         """,
         """
-        CREATE TABLE staff (
+        CREATE TABLE IF NOT EXISTS staff (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             user_id INTEGER,
@@ -67,7 +81,7 @@ def _create_reminder_control_tables(db) -> None:
         )
         """,
         """
-        CREATE TABLE customers (
+        CREATE TABLE IF NOT EXISTS customers (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             name VARCHAR(255) NOT NULL,
@@ -76,7 +90,7 @@ def _create_reminder_control_tables(db) -> None:
         )
         """,
         """
-        CREATE TABLE appointments (
+        CREATE TABLE IF NOT EXISTS appointments (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             customer_id INTEGER NOT NULL,
@@ -94,7 +108,7 @@ def _create_reminder_control_tables(db) -> None:
         )
         """,
         """
-        CREATE TABLE appointment_reminders (
+        CREATE TABLE IF NOT EXISTS appointment_reminders (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             appointment_id INTEGER NOT NULL,
@@ -114,7 +128,7 @@ def _create_reminder_control_tables(db) -> None:
         )
         """,
         """
-        CREATE TABLE calendar_syncs (
+        CREATE TABLE IF NOT EXISTS calendar_syncs (
             id INTEGER PRIMARY KEY,
             organisation_id INTEGER NOT NULL,
             appointment_id INTEGER NOT NULL,
@@ -129,6 +143,57 @@ def _create_reminder_control_tables(db) -> None:
             processed_at DATETIME,
             synced_at DATETIME,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS ai_conversations (
+            id INTEGER PRIMARY KEY,
+            thread_id VARCHAR(128) NOT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'active',
+            started_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS conversation_outcomes (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            conversation_id INTEGER,
+            thread_id VARCHAR(128) NOT NULL,
+            channel VARCHAR(32) NOT NULL DEFAULT 'CHAT',
+            outcome_type VARCHAR(64) NOT NULL,
+            status VARCHAR(32) NOT NULL DEFAULT 'SUCCESS',
+            summary TEXT,
+            appointment_id INTEGER,
+            handoff_id INTEGER,
+            failure_code VARCHAR(64),
+            failure_reason TEXT,
+            idempotency_key VARCHAR(180) NOT NULL UNIQUE,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS voice_sessions (
+            id INTEGER PRIMARY KEY,
+            organisation_id INTEGER NOT NULL,
+            conversation_id INTEGER,
+            final_outcome_id INTEGER,
+            voice_session_id VARCHAR(80) NOT NULL UNIQUE,
+            thread_id VARCHAR(128),
+            channel VARCHAR(32) NOT NULL DEFAULT 'WEBRTC',
+            status VARCHAR(32) NOT NULL DEFAULT 'IDLE',
+            interruption_count INTEGER NOT NULL DEFAULT 0,
+            duration_seconds FLOAT,
+            failure_category VARCHAR(64),
+            failure_message TEXT,
+            speech_end_to_transcript_ms FLOAT,
+            transcript_to_agent_response_ms FLOAT,
+            agent_response_to_first_audio_ms FLOAT,
+            speech_end_to_first_audio_ms FLOAT,
+            started_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+            ended_at DATETIME,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
         )
         """,
@@ -153,6 +218,7 @@ def test_control_index_static_assets_are_served() -> None:
     assert "handoff-list" in html.text
     assert "Automation / notifications" in html.text
     assert "Calendar sync" in html.text
+    assert "Voice sessions" in html.text
     assert css.status_code == 200
     assert "--panel" in css.text
     assert js.status_code == 200
@@ -160,6 +226,7 @@ def test_control_index_static_assets_are_served() -> None:
     assert 'const HANDOFFS_ENDPOINT = "/control/api/handoffs";' in js.text
     assert 'const REMINDER_SUMMARY_ENDPOINT = "/control/api/reminders/summary";' in js.text
     assert 'const CALENDAR_SUMMARY_ENDPOINT = "/control/api/calendar/summary";' in js.text
+    assert 'const VOICE_SESSIONS_RECENT_ENDPOINT = "/control/api/voice-sessions/recent";' in js.text
 
 
 def test_control_static_assets_do_not_expose_secret_names() -> None:
@@ -453,6 +520,7 @@ def test_control_dashboard_navigation_and_streamlined_layout() -> None:
     assert 'class="nav-bar"' in html
     assert 'href="#section-overview"' in html
     assert 'href="#section-conversations"' in html
+    assert 'href="#section-voice-sessions"' in html
     assert 'href="#section-issues"' in html
     assert 'href="#section-knowledge"' in html
     assert 'href="#section-handoffs"' in html
@@ -461,8 +529,20 @@ def test_control_dashboard_navigation_and_streamlined_layout() -> None:
 
     # Streamlined compact layout
     assert 'id="btn-toggle-conversations"' in html
+    assert 'id="voice-session-list"' in html
     assert 'scrollable-list' in html
     assert 'align-items: start;' in css
     assert 'scroll-behavior: smooth;' in css
     assert 'isConversationsExpanded' in js
     assert 'items.slice(0, 5)' in js
+    assert 'renderVoiceSessions' in js
+
+
+def test_control_voice_sessions_ui_empty_and_recent_states_exist() -> None:
+    js = Path("static/control/app.js").read_text(encoding="utf-8")
+
+    assert "No browser voice sessions recorded yet." in js
+    assert 'data-voice-session-id="${escapeHtml(item.voice_session_id)}"' in js
+    assert "Interruptions:" in js
+    assert "Latency total:" in js
+    assert "openVoiceSessionModal" in js

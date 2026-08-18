@@ -10,6 +10,8 @@ const CALENDAR_RECENT_ENDPOINT = "/control/api/calendar/recent";
 const OPERATIONS_SUMMARY_ENDPOINT = "/control/api/operations/summary";
 const CONVERSATIONS_RECENT_ENDPOINT = "/control/api/conversations/recent";
 const CONVERSATION_DETAIL_ENDPOINT = "/control/api/conversations";
+const VOICE_SESSIONS_RECENT_ENDPOINT = "/control/api/voice-sessions/recent";
+const VOICE_SESSION_DETAIL_ENDPOINT = "/control/api/voice-sessions";
 const FAILURES_ENDPOINT = "/control/api/operations/failures";
 const INTEGRATIONS_ENDPOINT = "/control/api/operations/integrations";
 
@@ -342,9 +344,52 @@ function renderConversations(conversations) {
     .join("");
 }
 
+function formatDuration(seconds) {
+  if (seconds == null) {
+    return "\u2014";
+  }
+  return `${Number(seconds).toFixed(1)}s`;
+}
+
+function renderVoiceSessions(sessions) {
+  const list = byId("voice-session-list");
+  if (!sessions || sessions.length === 0) {
+    list.innerHTML = '<div class="empty">No browser voice sessions recorded yet.</div>';
+    return;
+  }
+  list.innerHTML = sessions
+    .map(function (item) {
+      const latency = item.latency || {};
+      return `
+        <section class="handoff-card clickable-card" data-voice-session-id="${escapeHtml(item.voice_session_id)}">
+          <h3>
+            <span class="${statusClass(item.status)}">${escapeHtml(item.status)}</span>
+            \u00b7 ${escapeHtml(item.channel)}
+            ${item.outcome_type ? `\u00b7 <span class="${statusClass(item.outcome_status || item.outcome_type)}">${escapeHtml(item.outcome_type)}</span>` : ""}
+          </h3>
+          <div class="handoff-meta">
+            <span>Session: ${escapeHtml(item.voice_session_id.substring(0, 8))}\u2026</span>
+            <span>Thread: ${escapeHtml(item.thread_id ? `${item.thread_id.substring(0, 8)}\u2026` : "\u2014")}</span>
+            <span>Started: ${escapeHtml(formatDate(item.started_at))}</span>
+            <span>Duration: ${escapeHtml(formatDuration(item.duration_seconds))}</span>
+            <span>Interruptions: ${escapeHtml(item.interruption_count)}</span>
+            <span>Latency total: ${escapeHtml(formatDuration(latency.speech_end_to_first_audio_ms != null ? latency.speech_end_to_first_audio_ms / 1000 : null))}</span>
+            ${item.failure_category ? `<span>Failure: ${escapeHtml(item.failure_category)}</span>` : ""}
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+}
+
 async function loadRecentConversations() {
   const payload = await fetchJson(CONVERSATIONS_RECENT_ENDPOINT);
   renderConversations(payload.conversations);
+}
+
+async function loadRecentVoiceSessions() {
+  const payload = await fetchJson(VOICE_SESSIONS_RECENT_ENDPOINT);
+  renderVoiceSessions(payload.sessions);
 }
 
 function renderFailures(failures) {
@@ -418,8 +463,56 @@ async function openTranscriptModal(threadId) {
   }
 }
 
+async function openVoiceSessionModal(voiceSessionId) {
+  const modal = byId("voice-session-modal");
+  const title = byId("voice-session-modal-title");
+  const meta = byId("voice-session-modal-meta");
+  const body = byId("voice-session-modal-body");
+
+  title.textContent = `Voice Session: ${voiceSessionId.substring(0, 12)}…`;
+  meta.innerHTML = '<span class="pill">Loading voice session detail…</span>';
+  body.innerHTML = '<div class="empty">Loading voice session detail…</div>';
+  modal.classList.add("active");
+  modal.setAttribute("aria-hidden", "false");
+
+  try {
+    const detail = await fetchJson(`${VOICE_SESSION_DETAIL_ENDPOINT}/${voiceSessionId}`);
+    meta.innerHTML = `
+      <span class="pill">Channel: <strong>${escapeHtml(detail.channel)}</strong></span>
+      <span class="pill">Status: <strong class="${statusClass(detail.status)}">${escapeHtml(detail.status)}</strong></span>
+      ${detail.thread_id ? `<span class="pill">Thread: <strong>${escapeHtml(detail.thread_id)}</strong></span>` : ""}
+      <span class="pill">Started: <strong>${escapeHtml(formatDate(detail.started_at))}</strong></span>
+      <span class="pill">Duration: <strong>${escapeHtml(formatDuration(detail.duration_seconds))}</strong></span>
+      <span class="pill">Interruptions: <strong>${escapeHtml(detail.interruption_count)}</strong></span>
+    `;
+    const outcome = detail.outcome;
+    body.innerHTML = `
+      <div class="handoff-meta" style="display:grid; gap:10px;">
+        <span>Ended: ${escapeHtml(formatDate(detail.ended_at))}</span>
+        <span>Conversation ID: ${escapeHtml(detail.conversation_id == null ? "\u2014" : detail.conversation_id)}</span>
+        <span>Latency STT: ${escapeHtml(formatDuration(detail.latency.speech_end_to_transcript_ms != null ? detail.latency.speech_end_to_transcript_ms / 1000 : null))}</span>
+        <span>Latency Agent: ${escapeHtml(formatDuration(detail.latency.transcript_to_agent_response_ms != null ? detail.latency.transcript_to_agent_response_ms / 1000 : null))}</span>
+        <span>Latency TTS: ${escapeHtml(formatDuration(detail.latency.agent_response_to_first_audio_ms != null ? detail.latency.agent_response_to_first_audio_ms / 1000 : null))}</span>
+        <span>Latency Total: ${escapeHtml(formatDuration(detail.latency.speech_end_to_first_audio_ms != null ? detail.latency.speech_end_to_first_audio_ms / 1000 : null))}</span>
+        <span>Failure category: ${escapeHtml(detail.failure_category || "\u2014")}</span>
+        <span>Failure message: ${escapeHtml(detail.failure_message || "\u2014")}</span>
+        <span>Final outcome: ${escapeHtml(outcome ? `${outcome.outcome_type} / ${outcome.status}` : "\u2014")}</span>
+        <span>Outcome summary: ${escapeHtml(outcome && outcome.summary ? outcome.summary : "\u2014")}</span>
+      </div>
+    `;
+  } catch (error) {
+    body.innerHTML = `<div class="empty" style="color:var(--danger);">${escapeHtml(error.message)}</div>`;
+  }
+}
+
 function closeTranscriptModal() {
   const modal = byId("transcript-modal");
+  modal.classList.remove("active");
+  modal.setAttribute("aria-hidden", "true");
+}
+
+function closeVoiceSessionModal() {
+  const modal = byId("voice-session-modal");
   modal.classList.remove("active");
   modal.setAttribute("aria-hidden", "true");
 }
@@ -440,6 +533,7 @@ async function refreshAll() {
       loadOperationsSummary(),
       loadIntegrations(),
       loadRecentConversations(),
+      loadRecentVoiceSessions(),
       loadRecentFailures(),
       loadKnowledgeStatus(),
       loadHandoffs(),
@@ -455,6 +549,7 @@ async function refreshAll() {
     byId("reminder-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     byId("calendar-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     byId("conversation-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
+    byId("voice-session-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
     byId("failure-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   } finally {
     state.loading = false;
@@ -464,6 +559,7 @@ async function refreshAll() {
 document.addEventListener("DOMContentLoaded", function () {
   byId("btn-refresh-operations").addEventListener("click", refreshAll);
   byId("btn-refresh-conversations").addEventListener("click", refreshAll);
+  byId("btn-refresh-voice-sessions").addEventListener("click", refreshAll);
   byId("btn-refresh-failures").addEventListener("click", refreshAll);
   byId("btn-refresh-knowledge").addEventListener("click", refreshAll);
   byId("btn-refresh-handoffs").addEventListener("click", refreshAll);
@@ -489,9 +585,15 @@ document.addEventListener("DOMContentLoaded", function () {
   });
 
   byId("btn-close-modal").addEventListener("click", closeTranscriptModal);
+  byId("btn-close-voice-session-modal").addEventListener("click", closeVoiceSessionModal);
   byId("transcript-modal").addEventListener("click", function (event) {
     if (event.target === this) {
       closeTranscriptModal();
+    }
+  });
+  byId("voice-session-modal").addEventListener("click", function (event) {
+    if (event.target === this) {
+      closeVoiceSessionModal();
     }
   });
 
@@ -499,6 +601,12 @@ document.addEventListener("DOMContentLoaded", function () {
     const card = event.target.closest("[data-thread-id]");
     if (card) {
       openTranscriptModal(card.dataset.threadId);
+    }
+  });
+  byId("voice-session-list").addEventListener("click", function (event) {
+    const card = event.target.closest("[data-voice-session-id]");
+    if (card) {
+      openVoiceSessionModal(card.dataset.voiceSessionId);
     }
   });
 

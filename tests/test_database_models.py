@@ -12,6 +12,7 @@ def test_minimal_ai_tables_are_registered() -> None:
     assert set(Base.metadata.tables) == {
         "ai_conversations", "ai_messages", "ai_events",
         "conversation_outcomes",
+        "voice_sessions",
         "human_handoffs",
         "organisations", "users",
         "locations", "services", "staff", "staff_services",

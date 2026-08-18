@@ -204,7 +204,8 @@ async def realtime_voice(websocket: WebSocket) -> None:
 
                 if event.type == "session.create":
                     state = voice_service.create_session(
-                        thread_id=str(event.thread_id) if event.thread_id else None
+                        thread_id=str(event.thread_id) if event.thread_id else None,
+                        channel="WEBRTC",
                     )
                     active_voice_session_id = state.voice_session_id
                     await _send_event(websocket, state.events[-1])
@@ -258,7 +259,8 @@ async def realtime_voice(websocket: WebSocket) -> None:
                     await _send_event(websocket, emitted)
                 elif event.type == "session.close":
                     state = voice_service.close_session(
-                        _required_session_id(event, active_voice_session_id)
+                        _required_session_id(event, active_voice_session_id),
+                        reason="client_stop",
                     )
                     await _send_event(websocket, state.events[-1])
                     active_voice_session_id = None
@@ -277,7 +279,10 @@ async def realtime_voice(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         if active_voice_session_id is not None:
             try:
-                voice_service.close_session(active_voice_session_id)
+                voice_service.close_session(
+                    active_voice_session_id,
+                    reason="browser_disconnect",
+                )
             except VoiceSessionError:
                 pass
 
@@ -299,7 +304,10 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
         data_channel=peer.createDataChannel("voice-events"),
         audio_track=audio_track,
     )
-    voice_state = voice_service.create_session(thread_id=offer.thread_id)
+    voice_state = voice_service.create_session(
+        thread_id=offer.thread_id,
+        channel="WEBRTC",
+    )
     metadata = create_connection_metadata(
         voice_session_id=voice_state.voice_session_id,
         thread_id=voice_state.thread_id,
@@ -317,7 +325,10 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
         for task in list(reader_tasks):
             task.cancel()
         try:
-            voice_service.close_session(voice_state.voice_session_id)
+            voice_service.close_session(
+                voice_state.voice_session_id,
+                reason="webrtc_closed",
+            )
         except VoiceSessionError:
             pass
         await transport.close()
@@ -400,7 +411,10 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                     )
                 elif event.type == "session.close":
                     await transport.send_event(
-                        voice_service.close_session(voice_state.voice_session_id).events[-1]
+                        voice_service.close_session(
+                            voice_state.voice_session_id,
+                            reason="client_stop",
+                        ).events[-1]
                     )
                     await close_peer()
                 else:
@@ -515,6 +529,14 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                 )
                 return
             except Exception as exc:
+                try:
+                    voice_service.fail_session(
+                        voice_state.voice_session_id,
+                        failure_category="WEBRTC_AUDIO",
+                        failure_message=f"WebRTC audio failed: {type(exc).__name__}.",
+                    )
+                except VoiceSessionError:
+                    pass
                 if transport._data_channel.readyState == "open":
                     transport._data_channel.send(
                         json.dumps(

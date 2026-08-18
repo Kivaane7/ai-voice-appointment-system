@@ -11,14 +11,15 @@ from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
-from app.db.models.ai import AIConversation, AIMessage, ConversationOutcome
+from app.db.models.ai import AIConversation, AIMessage, ConversationOutcome, VoiceSession
 from app.db.models.appointment import Appointment, AppointmentReminder, CalendarSync
 from app.db.models.handoff import HumanHandoff
 from app.db.models.tenancy import Organisation
 from app.services.calendar_sync import CalendarSyncService
+from app.voice.contracts import TurnLatencyMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,42 @@ class SafeConversationDetail:
     outcomes: list[dict[str, Any]]
 
 
+@dataclass(frozen=True)
+class SafeVoiceSessionItem:
+    id: int
+    voice_session_id: str
+    thread_id: str | None
+    channel: str
+    status: str
+    outcome_type: str | None
+    outcome_status: str | None
+    started_at: str
+    ended_at: str | None
+    duration_seconds: float | None
+    interruption_count: int
+    latency: dict[str, float | None]
+    failure_category: str | None
+    failure_message: str | None
+
+
+@dataclass(frozen=True)
+class SafeVoiceSessionDetail:
+    id: int
+    voice_session_id: str
+    thread_id: str | None
+    channel: str
+    status: str
+    conversation_id: int | None
+    started_at: str
+    ended_at: str | None
+    duration_seconds: float | None
+    interruption_count: int
+    latency: dict[str, float | None]
+    failure_category: str | None
+    failure_message: str | None
+    outcome: dict[str, Any] | None
+
+
 class OperationCount(BaseModel):
     category: str
     count: int
@@ -128,9 +165,11 @@ class ConversationOutcomeService:
         self,
         *,
         organisation_slug: str,
+        session_factory: sessionmaker[Session] | None = None,
         now_factory: Callable[[], datetime] | None = None,
     ) -> None:
         self._organisation_slug = organisation_slug
+        self._session_factory = session_factory
         self._now_factory = now_factory or (lambda: datetime.now(timezone.utc))
 
     def _organisation_id(self, session: Session) -> int:
@@ -148,6 +187,75 @@ class ConversationOutcomeService:
             current_max = session.scalar(select(func.max(model.id)))
             return (current_max or 0) + 1
         return None
+
+    @staticmethod
+    def _latency_dict(metrics: TurnLatencyMetrics | None) -> dict[str, float | None]:
+        if metrics is None:
+            return {
+                "speech_end_to_transcript_ms": None,
+                "transcript_to_agent_response_ms": None,
+                "agent_response_to_first_audio_ms": None,
+                "speech_end_to_first_audio_ms": None,
+            }
+        return metrics.as_dict()
+
+    @staticmethod
+    def _utc(value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @staticmethod
+    def _isoformat_utc(value: datetime | None) -> str:
+        if value is None:
+            return ""
+        normalized = ConversationOutcomeService._utc(value)
+        if normalized is None:
+            return ""
+        return normalized.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+    def _voice_outcome_payload(
+        self,
+        outcome: ConversationOutcome | None,
+    ) -> dict[str, Any] | None:
+        if outcome is None:
+            return None
+        return {
+            "id": outcome.id,
+            "thread_id": outcome.thread_id,
+            "outcome_type": outcome.outcome_type,
+            "status": outcome.status,
+            "summary": outcome.summary,
+            "failure_code": outcome.failure_code,
+            "failure_reason": outcome.failure_reason,
+            "created_at": self._isoformat_utc(outcome.created_at),
+        }
+
+    def _resolve_voice_session_outcome(
+        self,
+        session: Session,
+        voice_session: VoiceSession,
+    ) -> ConversationOutcome | None:
+        if voice_session.final_outcome_id is not None:
+            linked = session.scalar(
+                select(ConversationOutcome).where(
+                    ConversationOutcome.id == voice_session.final_outcome_id
+                )
+            )
+            if linked is not None:
+                return linked
+        if voice_session.thread_id is None:
+            return None
+        return session.scalar(
+            select(ConversationOutcome)
+            .where(
+                ConversationOutcome.organisation_id == voice_session.organisation_id,
+                ConversationOutcome.thread_id == voice_session.thread_id,
+            )
+            .order_by(ConversationOutcome.id.desc())
+        )
 
     def record_outcome(
         self,
@@ -204,6 +312,342 @@ class ConversationOutcomeService:
                 exc,
             )
             return None
+
+    def record_voice_session_started(
+        self,
+        *,
+        voice_session_id: str,
+        thread_id: str | None,
+        channel: str = "WEBRTC",
+        status: str = "IDLE",
+    ) -> None:
+        """Create one durable browser voice session row if missing."""
+
+        if self._session_factory is None:
+            return
+        try:
+            with self._session_factory() as session:
+                organisation_id = self._organisation_id(session)
+                existing = session.scalar(
+                    select(VoiceSession).where(
+                        VoiceSession.voice_session_id == voice_session_id
+                    )
+                )
+                if existing is None:
+                    conversation = None
+                    if thread_id:
+                        conversation = session.scalar(
+                            select(AIConversation).where(AIConversation.thread_id == thread_id)
+                        )
+                    existing = VoiceSession(
+                        id=self._sqlite_next_id(session, VoiceSession),
+                        organisation_id=organisation_id,
+                        conversation_id=conversation.id if conversation is not None else None,
+                        voice_session_id=voice_session_id,
+                        thread_id=thread_id,
+                        channel=channel,
+                        status=status,
+                    )
+                    session.add(existing)
+                else:
+                    if thread_id and not existing.thread_id:
+                        existing.thread_id = thread_id
+                    existing.channel = channel
+                    existing.status = status
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "voice_session_start_record_failed voice_session_id=%s error=%s",
+                voice_session_id,
+                exc,
+            )
+
+    def update_voice_session(
+        self,
+        *,
+        voice_session_id: str,
+        thread_id: str | None = None,
+        status: str | None = None,
+        interruption_delta: int = 0,
+        latency: TurnLatencyMetrics | None = None,
+        failure_category: str | None = None,
+        failure_message: str | None = None,
+    ) -> None:
+        """Update non-terminal browser voice observability safely."""
+
+        if self._session_factory is None:
+            return
+        try:
+            with self._session_factory() as session:
+                row = session.scalar(
+                    select(VoiceSession).where(
+                        VoiceSession.voice_session_id == voice_session_id
+                    )
+                )
+                if row is None:
+                    organisation_id = self._organisation_id(session)
+                    conversation = None
+                    if thread_id:
+                        conversation = session.scalar(
+                            select(AIConversation).where(AIConversation.thread_id == thread_id)
+                        )
+                    row = VoiceSession(
+                        id=self._sqlite_next_id(session, VoiceSession),
+                        organisation_id=organisation_id,
+                        conversation_id=conversation.id if conversation is not None else None,
+                        voice_session_id=voice_session_id,
+                        thread_id=thread_id,
+                        status=status or "IDLE",
+                    )
+                    session.add(row)
+                    session.flush()
+                if thread_id:
+                    row.thread_id = thread_id
+                    conversation = session.scalar(
+                        select(AIConversation).where(AIConversation.thread_id == thread_id)
+                    )
+                    if conversation is not None:
+                        row.conversation_id = conversation.id
+                if status is not None:
+                    row.status = status
+                if interruption_delta:
+                    row.interruption_count = max(
+                        0, int(row.interruption_count) + int(interruption_delta)
+                    )
+                if latency is not None:
+                    metrics = latency.as_dict()
+                    row.speech_end_to_transcript_ms = metrics[
+                        "speech_end_to_transcript_ms"
+                    ]
+                    row.transcript_to_agent_response_ms = metrics[
+                        "transcript_to_agent_response_ms"
+                    ]
+                    row.agent_response_to_first_audio_ms = metrics[
+                        "agent_response_to_first_audio_ms"
+                    ]
+                    row.speech_end_to_first_audio_ms = metrics[
+                        "speech_end_to_first_audio_ms"
+                    ]
+                if failure_category is not None:
+                    row.failure_category = failure_category[:64]
+                if failure_message is not None:
+                    row.failure_message = failure_message[:1000]
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "voice_session_update_failed voice_session_id=%s error=%s",
+                voice_session_id,
+                exc,
+            )
+
+    def finalize_voice_session(
+        self,
+        *,
+        voice_session_id: str,
+        thread_id: str | None,
+        status: str,
+        started_at: datetime | None,
+        ended_at: datetime | None = None,
+        interruption_count: int = 0,
+        latency: TurnLatencyMetrics | None = None,
+        failure_category: str | None = None,
+        failure_message: str | None = None,
+        had_user_text: bool = False,
+        had_assistant_text: bool = False,
+    ) -> None:
+        """Finalize one session idempotently and link or create a safe outcome."""
+
+        if self._session_factory is None:
+            return
+        try:
+            with self._session_factory() as session:
+                organisation_id = self._organisation_id(session)
+                row = session.scalar(
+                    select(VoiceSession).where(
+                        VoiceSession.voice_session_id == voice_session_id
+                    )
+                )
+                if row is None:
+                    row = VoiceSession(
+                        id=self._sqlite_next_id(session, VoiceSession),
+                        organisation_id=organisation_id,
+                        voice_session_id=voice_session_id,
+                        thread_id=thread_id,
+                        channel="WEBRTC",
+                        status=status,
+                        interruption_count=interruption_count,
+                    )
+                    session.add(row)
+                    session.flush()
+                if row.ended_at is not None:
+                    return
+
+                if thread_id:
+                    row.thread_id = thread_id
+                    conversation = session.scalar(
+                        select(AIConversation).where(AIConversation.thread_id == thread_id)
+                    )
+                    if conversation is not None:
+                        row.conversation_id = conversation.id
+
+                finished_at = self._utc(ended_at or self._now_factory())
+                started = self._utc(started_at) or self._utc(row.started_at)
+                if started_at is not None:
+                    row.started_at = started or row.started_at
+                row.status = status
+                row.ended_at = finished_at
+                row.interruption_count = max(interruption_count, row.interruption_count)
+                if started and finished_at:
+                    row.duration_seconds = max(
+                        0.0,
+                        round((finished_at - started).total_seconds(), 3),
+                    )
+                if latency is not None:
+                    metrics = latency.as_dict()
+                    row.speech_end_to_transcript_ms = metrics[
+                        "speech_end_to_transcript_ms"
+                    ]
+                    row.transcript_to_agent_response_ms = metrics[
+                        "transcript_to_agent_response_ms"
+                    ]
+                    row.agent_response_to_first_audio_ms = metrics[
+                        "agent_response_to_first_audio_ms"
+                    ]
+                    row.speech_end_to_first_audio_ms = metrics[
+                        "speech_end_to_first_audio_ms"
+                    ]
+                if failure_category is not None:
+                    row.failure_category = failure_category[:64]
+                if failure_message is not None:
+                    row.failure_message = failure_message[:1000]
+
+                outcome = self._resolve_voice_session_outcome(session, row)
+                if outcome is None and row.thread_id:
+                    if row.status == "ERROR":
+                        outcome = self.record_outcome(
+                            session,
+                            thread_id=row.thread_id,
+                            outcome_type="FAILED",
+                            status="FAILED",
+                            channel=row.channel,
+                            summary="Browser voice session failed.",
+                            failure_code=row.failure_category or "VOICE_SESSION_ERROR",
+                            failure_reason=row.failure_message,
+                            idempotency_key=f"voice-session-failed-{voice_session_id}",
+                        )
+                    elif had_assistant_text:
+                        outcome = self.record_outcome(
+                            session,
+                            thread_id=row.thread_id,
+                            outcome_type="INFORMATION_PROVIDED",
+                            status="SUCCESS",
+                            channel=row.channel,
+                            summary="Browser voice session completed without a write operation.",
+                            idempotency_key=f"voice-session-info-{voice_session_id}",
+                        )
+                    elif had_user_text:
+                        outcome = self.record_outcome(
+                            session,
+                            thread_id=row.thread_id,
+                            outcome_type="NO_ACTION",
+                            status="SUCCESS",
+                            channel=row.channel,
+                            summary="Browser voice session ended without a completed agent response.",
+                            idempotency_key=f"voice-session-no-action-{voice_session_id}",
+                        )
+                if outcome is not None:
+                    row.final_outcome_id = outcome.id
+                session.commit()
+        except Exception as exc:
+            logger.warning(
+                "voice_session_finalize_failed voice_session_id=%s error=%s",
+                voice_session_id,
+                exc,
+            )
+
+    def list_recent_voice_sessions(
+        self,
+        session: Session,
+        *,
+        limit: int = 20,
+    ) -> list[SafeVoiceSessionItem]:
+        """Return safe recent browser voice sessions for the control UI."""
+
+        organisation_id = self._organisation_id(session)
+        safe_limit = max(1, min(limit, 50))
+        rows = session.scalars(
+            select(VoiceSession)
+            .where(VoiceSession.organisation_id == organisation_id)
+            .order_by(VoiceSession.started_at.desc(), VoiceSession.id.desc())
+            .limit(safe_limit)
+        ).all()
+        items: list[SafeVoiceSessionItem] = []
+        for row in rows:
+            outcome = self._resolve_voice_session_outcome(session, row)
+            items.append(
+                SafeVoiceSessionItem(
+                    id=row.id,
+                    voice_session_id=row.voice_session_id,
+                    thread_id=row.thread_id,
+                    channel=row.channel,
+                    status=row.status,
+                    outcome_type=outcome.outcome_type if outcome else None,
+                    outcome_status=outcome.status if outcome else None,
+                    started_at=self._isoformat_utc(row.started_at),
+                    ended_at=self._isoformat_utc(row.ended_at) if row.ended_at else None,
+                    duration_seconds=row.duration_seconds,
+                    interruption_count=row.interruption_count,
+                    latency={
+                        "speech_end_to_transcript_ms": row.speech_end_to_transcript_ms,
+                        "transcript_to_agent_response_ms": row.transcript_to_agent_response_ms,
+                        "agent_response_to_first_audio_ms": row.agent_response_to_first_audio_ms,
+                        "speech_end_to_first_audio_ms": row.speech_end_to_first_audio_ms,
+                    },
+                    failure_category=row.failure_category,
+                    failure_message=row.failure_message,
+                )
+            )
+        return items
+
+    def get_voice_session_detail(
+        self,
+        session: Session,
+        *,
+        voice_session_id: str,
+    ) -> SafeVoiceSessionDetail | None:
+        """Return safe control detail for one browser voice session."""
+
+        organisation_id = self._organisation_id(session)
+        row = session.scalar(
+            select(VoiceSession).where(
+                VoiceSession.organisation_id == organisation_id,
+                VoiceSession.voice_session_id == voice_session_id,
+            )
+        )
+        if row is None:
+            return None
+        outcome = self._resolve_voice_session_outcome(session, row)
+        return SafeVoiceSessionDetail(
+            id=row.id,
+            voice_session_id=row.voice_session_id,
+            thread_id=row.thread_id,
+            channel=row.channel,
+            status=row.status,
+            conversation_id=row.conversation_id,
+            started_at=self._isoformat_utc(row.started_at),
+            ended_at=self._isoformat_utc(row.ended_at) if row.ended_at else None,
+            duration_seconds=row.duration_seconds,
+            interruption_count=row.interruption_count,
+            latency={
+                "speech_end_to_transcript_ms": row.speech_end_to_transcript_ms,
+                "transcript_to_agent_response_ms": row.transcript_to_agent_response_ms,
+                "agent_response_to_first_audio_ms": row.agent_response_to_first_audio_ms,
+                "speech_end_to_first_audio_ms": row.speech_end_to_first_audio_ms,
+            },
+            failure_category=row.failure_category,
+            failure_message=row.failure_message,
+            outcome=self._voice_outcome_payload(outcome),
+        )
 
     def list_recent_conversations(
         self,
@@ -272,8 +716,8 @@ class ConversationOutcomeService:
                     appointment_reference=appointment_reference,
                     handoff_id=outcome.handoff_id if outcome else None,
                     customer_phone_masked=mask_phone_number(customer_phone),
-                    started_at=conv.started_at.isoformat() if conv.started_at else "",
-                    last_activity_at=conv.updated_at.isoformat() if conv.updated_at else "",
+                    started_at=self._isoformat_utc(conv.started_at),
+                    last_activity_at=self._isoformat_utc(conv.updated_at),
                     message_count=msg_count,
                 )
             )
@@ -309,7 +753,7 @@ class ConversationOutcomeService:
                 "id": str(msg.id),
                 "role": msg.role,
                 "content": mask_pii_in_text(msg.content) or "",
-                "created_at": msg.created_at.isoformat() if msg.created_at else "",
+                "created_at": self._isoformat_utc(msg.created_at),
             }
             for msg in raw_messages
         ]
@@ -335,7 +779,7 @@ class ConversationOutcomeService:
                 "summary": out.summary,
                 "failure_code": out.failure_code,
                 "failure_reason": out.failure_reason,
-                "created_at": out.created_at.isoformat() if out.created_at else "",
+                "created_at": self._isoformat_utc(out.created_at),
             }
             for out in outcomes_rows
         ]
@@ -367,8 +811,8 @@ class ConversationOutcomeService:
             appointment_reference=appointment_reference,
             handoff_id=latest_outcome.handoff_id if latest_outcome else None,
             customer_phone_masked=mask_phone_number(customer_phone),
-            started_at=conv.started_at.isoformat() if conv.started_at else "",
-            last_activity_at=conv.updated_at.isoformat() if conv.updated_at else "",
+            started_at=self._isoformat_utc(conv.started_at),
+            last_activity_at=self._isoformat_utc(conv.updated_at),
             messages=safe_messages,
             outcomes=safe_outcomes,
         )

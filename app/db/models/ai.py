@@ -199,3 +199,75 @@ class ConversationOutcome(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class VoiceSession(Base):
+    """Durable browser voice session lifecycle record."""
+
+    __tablename__ = "voice_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "channel IN ('WEBRTC', 'BROWSER_VOICE')",
+            name="valid_voice_session_channel",
+        ),
+        CheckConstraint(
+            "status IN ('IDLE', 'LISTENING', 'TRANSCRIBING', 'THINKING', "
+            "'SPEAKING', 'INTERRUPTED', 'ENDED', 'ERROR')",
+            name="valid_voice_session_status",
+        ),
+        UniqueConstraint("voice_session_id", name="uq_voice_sessions_voice_session_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    organisation_id: Mapped[int] = mapped_column(
+        ForeignKey("organisations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ai_conversations.id", ondelete="SET NULL"),
+        index=True,
+    )
+    final_outcome_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversation_outcomes.id", ondelete="SET NULL"),
+        index=True,
+    )
+    voice_session_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    thread_id: Mapped[str | None] = mapped_column(String(128), index=True)
+    channel: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="WEBRTC",
+        server_default="WEBRTC",
+    )
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="IDLE",
+        server_default="IDLE",
+        index=True,
+    )
+    interruption_count: Mapped[int] = mapped_column(
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+    duration_seconds: Mapped[float | None]
+    failure_category: Mapped[str | None] = mapped_column(String(64))
+    failure_message: Mapped[str | None] = mapped_column(Text)
+    speech_end_to_transcript_ms: Mapped[float | None]
+    transcript_to_agent_response_ms: Mapped[float | None]
+    agent_response_to_first_audio_ms: Mapped[float | None]
+    speech_end_to_first_audio_ms: Mapped[float | None]
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
