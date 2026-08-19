@@ -330,6 +330,9 @@
 
   function updateVoiceTranscriptReview(text) {
     if (!voiceTranscriptText) return;
+    if ("value" in voiceTranscriptText) {
+      voiceTranscriptText.value = text;
+    }
     voiceTranscriptText.textContent = text;
   }
 
@@ -1223,7 +1226,11 @@
         if (messageInput) messageInput.value = voiceFinalTranscriptBuffer;
         if (voiceInterim) voiceInterim.textContent = "";
 
-        if (voiceTranscriptText) voiceTranscriptText.textContent = voiceFinalTranscriptBuffer;
+        if (voiceTranscriptText) {
+          voiceTranscriptText.value = voiceFinalTranscriptBuffer;
+          voiceTranscriptText.textContent = voiceFinalTranscriptBuffer;
+        }
+        updateVoiceTranscriptReview(voiceFinalTranscriptBuffer);
         setTranscriptActionAvailability(true);
         setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
         showVoiceControls("transcript");

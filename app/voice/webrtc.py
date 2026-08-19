@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from fractions import Fraction
 from uuid import uuid4
 
@@ -122,6 +123,8 @@ class WebRTCOutputAudioTrack(MediaStreamTrack):
         self._queue: asyncio.Queue[tuple[int, AudioFrame] | None] = asyncio.Queue()
         self._cancelled_generations: set[int] = set()
         self._timestamp = 0
+        self._start_time: float | None = None
+        self._media_time: float = 0.0
 
     async def enqueue(self, *, generation_id: int, frame: AudioFrame) -> None:
         """Queue current-generation audio for browser playback."""
@@ -156,19 +159,43 @@ class WebRTCOutputAudioTrack(MediaStreamTrack):
             if item is None:
                 raise MediaStreamError
             generation_id, frame = item
-            if generation_id not in self._cancelled_generations:
-                return self._to_av_frame(frame)
+            if generation_id in self._cancelled_generations:
+                continue
 
-    def _to_av_frame(self, frame: AudioFrame) -> AvAudioFrame:
-        samples = pcm16_bytes_to_float32(frame.payload)
+            samples = pcm16_bytes_to_float32(frame.payload)
+            frame_sample_count = samples.shape[0]
+            sample_rate = frame.format.sample_rate
+            frame_duration = frame_sample_count / float(sample_rate) if sample_rate > 0 else 0.0
+
+            now = time.monotonic()
+            if self._start_time is None or now > (self._start_time + self._media_time + 0.5):
+                self._start_time = now
+                self._media_time = 0.0
+
+            target_time = self._start_time + self._media_time
+            wait_time = target_time - now
+            if wait_time > 0:
+                await asyncio.sleep(wait_time)
+
+            if generation_id in self._cancelled_generations:
+                continue
+
+            self._media_time += frame_duration
+            return self._to_av_frame_samples(samples, sample_rate)
+
+    def _to_av_frame_samples(self, samples: np.ndarray, sample_rate: int) -> AvAudioFrame:
         pcm = np.frombuffer(float32_to_pcm16_bytes(samples), dtype=np.int16)
         av_frame = AvAudioFrame(format="s16", layout="mono", samples=pcm.shape[0])
         av_frame.planes[0].update(pcm.tobytes())
-        av_frame.sample_rate = frame.format.sample_rate
+        av_frame.sample_rate = sample_rate
         av_frame.pts = self._timestamp
-        av_frame.time_base = Fraction(1, frame.format.sample_rate)
+        av_frame.time_base = Fraction(1, sample_rate)
         self._timestamp += pcm.shape[0]
         return av_frame
+
+    def _to_av_frame(self, frame: AudioFrame) -> AvAudioFrame:
+        samples = pcm16_bytes_to_float32(frame.payload)
+        return self._to_av_frame_samples(samples, frame.format.sample_rate)
 
 
 class WebRTCDataChannelTransport:
@@ -182,6 +209,22 @@ class WebRTCDataChannelTransport:
     ) -> None:
         self._data_channel = data_channel
         self._audio_track = audio_track
+        self._pending_events: list[VoiceEvent] = []
+        if hasattr(self._data_channel, "on"):
+            @self._data_channel.on("open")
+            def _on_channel_open() -> None:
+                self.flush_pending()
+
+    def flush_pending(self) -> None:
+        if getattr(self._data_channel, "readyState", None) != "open":
+            return
+        while self._pending_events:
+            event = self._pending_events.pop(0)
+            payload = event_payload(event)
+            try:
+                self._data_channel.send(json.dumps(payload))
+            except Exception:
+                pass
 
     async def send_event(self, event: VoiceEvent) -> None:
         payload = event_payload(event)
@@ -189,8 +232,13 @@ class WebRTCDataChannelTransport:
             await self.send_audio(event)
         if event.type == VoiceEventType.RESPONSE_CANCELLED:
             self._audio_track.cancel_generation(event.generation_id)
-        if self._data_channel.readyState == "open":
-            self._data_channel.send(json.dumps(payload))
+        if getattr(self._data_channel, "readyState", None) == "open":
+            try:
+                self._data_channel.send(json.dumps(payload))
+            except Exception:
+                pass
+        elif event.type != VoiceEventType.RESPONSE_AUDIO_DELTA:
+            self._pending_events.append(event)
 
     async def send_audio(self, event: VoiceEvent) -> None:
         payload = event.payload or {}

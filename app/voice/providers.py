@@ -94,21 +94,31 @@ class SileroVoiceActivityDetector:
     def accept_audio(self, frame: AudioFrame) -> list[VoiceEventType]:
         validate_pcm16_mono_16khz(frame)
         self._buffer.extend(frame.payload)
-        min_window_bytes = int(VOICE_SAMPLE_RATE * 0.5) * 2
+        min_window_bytes = int(VOICE_SAMPLE_RATE * 0.3) * 2
         if len(self._buffer) < min_window_bytes:
             return []
-        timestamps = self.detect_speech(pcm16_bytes_to_float32(bytes(self._buffer)))
-        has_speech = bool(timestamps)
+        samples = pcm16_bytes_to_float32(bytes(self._buffer))
+        total_duration = float(samples.shape[0]) / float(VOICE_SAMPLE_RATE)
+        timestamps = self.detect_speech(samples)
         events: list[VoiceEventType] = []
-        if has_speech and not self._speaking:
-            self._speaking = True
-            events.append(VoiceEventType.SPEECH_STARTED)
-        elif not has_speech and self._speaking:
-            self._speaking = False
-            events.append(VoiceEventType.SPEECH_STOPPED)
-            self._buffer.clear()
-        if len(self._buffer) > VOICE_SAMPLE_RATE * 10 * 2:
-            del self._buffer[: VOICE_SAMPLE_RATE * 5 * 2]
+        if timestamps:
+            last_speech_end = float(timestamps[-1]["end"])
+            trailing_silence = total_duration - last_speech_end
+            if not self._speaking:
+                self._speaking = True
+                events.append(VoiceEventType.SPEECH_STARTED)
+            elif self._speaking and trailing_silence >= (self.config.min_silence_duration_ms / 1000.0):
+                self._speaking = False
+                events.append(VoiceEventType.SPEECH_STOPPED)
+                self._buffer.clear()
+        else:
+            if self._speaking:
+                self._speaking = False
+                events.append(VoiceEventType.SPEECH_STOPPED)
+                self._buffer.clear()
+            elif len(self._buffer) > int(VOICE_SAMPLE_RATE * 1.5) * 2:
+                retain_bytes = int(VOICE_SAMPLE_RATE * 0.5) * 2
+                del self._buffer[:-retain_bytes]
         return events
 
     def detect_speech(self, samples: "np.ndarray") -> list[dict[str, float]]:
