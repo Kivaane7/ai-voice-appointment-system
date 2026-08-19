@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -340,7 +341,7 @@ def test_barge_in_does_not_create_duplicate_agent_turn() -> None:
     assert VoiceEventType.RESPONSE_CREATED in [event.type for event in events]
 
 
-def test_completed_turn_does_not_false_barge_in_on_next_speech() -> None:
+def test_completed_turn_does_not_false_barge_in_on_next_speech(monkeypatch: pytest.MonkeyPatch) -> None:
     service, agent, _tts = speaking_service(
         vad_sequence=[
             [VoiceEventType.SPEECH_STARTED],
@@ -362,8 +363,19 @@ def test_completed_turn_does_not_false_barge_in_on_next_speech() -> None:
     )
 
     assert VoiceEventType.RESPONSE_AUDIO_DONE in [event.type for event in complete]
-    assert state.status == VoiceSessionStatus.IDLE
-    assert state.active_generation_id is None
+    # Synthesis completing does not mean playback has finished on the
+    # browser: the generation intentionally stays "active" (barge-in
+    # eligible) for its estimated real-world playback duration rather than
+    # clearing instantly - see VoiceSessionService._expire_generation_if_due.
+    assert state.status == VoiceSessionStatus.SPEAKING
+    assert state.active_generation_id is not None
+
+    # Simulate the turn genuinely finishing (audio fully played out) by
+    # advancing past the barge-in-eligible window before the next speech
+    # arrives, so this test targets a truly completed turn rather than one
+    # still mid-playback.
+    future_time = time.monotonic() + 10.0
+    monkeypatch.setattr(time, "monotonic", lambda: future_time)
 
     next_speech = service.accept_audio_frame(
         state.voice_session_id,

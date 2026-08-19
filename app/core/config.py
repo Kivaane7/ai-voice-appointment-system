@@ -39,6 +39,13 @@ class Settings(BaseSettings):
     ai_model_profile: str = DEFAULT_MODEL_PROFILE
     google_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
+    stt_primary_provider: Literal["moonshine", "faster_whisper"] = "moonshine"
+    stt_fallback_provider: Literal["moonshine", "faster_whisper", "none"] = "faster_whisper"
+    tts_primary_provider: Literal["kokoro", "pocket_tts"] = "kokoro"
+    tts_fallback_provider: Literal["kokoro", "pocket_tts", "none"] = "pocket_tts"
+    moonshine_model: str = "moonshine/base"
+    kokoro_voice: str = "af_heart"
+    voice_partial_transcripts_enabled: bool = True
     webrtc_ice_urls: str = ""
     webrtc_turn_username: str | None = None
     webrtc_turn_password: SecretStr | None = None

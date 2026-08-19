@@ -113,6 +113,8 @@
   const diagStt = document.getElementById("diag-stt");
   const diagAgent = document.getElementById("diag-agent");
   const diagAudioOut = document.getElementById("diag-audio-out");
+  const diagSttProvider = document.getElementById("diag-stt-provider");
+  const diagTtsProvider = document.getElementById("diag-tts-provider");
 
   const diagLatStt = document.getElementById("diag-lat-stt");
   const diagLatAgent = document.getElementById("diag-lat-agent");
@@ -132,10 +134,36 @@
     else if (key === "stt") el = diagStt;
     else if (key === "agent") el = diagAgent;
     else if (key === "audio_out") el = diagAudioOut;
+    else if (key === "stt_provider") el = diagSttProvider;
+    else if (key === "tts_provider") el = diagTtsProvider;
 
     if (!el) return;
     el.textContent = text;
     el.className = "diag-val" + (className ? " " + className : "");
+  }
+
+  async function refreshVoiceProviderStatus() {
+    try {
+      const response = await fetch("/voice/providers/status");
+      if (!response.ok) return;
+      const data = await response.json();
+      if (data.stt && data.stt.active) {
+        setDiagnostic(
+          "stt_provider",
+          String(data.stt.active).toUpperCase() + (data.stt.degraded ? " (FALLBACK)" : ""),
+          data.stt.degraded ? "diag-waiting" : "diag-ready"
+        );
+      }
+      if (data.tts && data.tts.active) {
+        setDiagnostic(
+          "tts_provider",
+          String(data.tts.active).toUpperCase() + (data.tts.degraded ? " (FALLBACK)" : ""),
+          data.tts.degraded ? "diag-waiting" : "diag-ready"
+        );
+      }
+    } catch (_) {
+      // Non-critical diagnostic feature
+    }
   }
 
   function setTurnLatency(metrics) {
@@ -734,6 +762,15 @@
     startMicrophoneSignalMonitor(realtimeMediaStream);
 
     realtimePeerConnection = new RTCPeerConnection();
+    // A browser SDP offer only includes the SCTP/application m-line when the
+    // offering side has created at least one data channel first. Without
+    // this, the server's own createDataChannel("voice-events") has nothing
+    // to negotiate into the answer, ondatachannel never fires on the
+    // browser, and every realtime event (transcripts, telemetry, barge-in
+    // notifications) silently never arrives. This bootstrap channel is not
+    // used directly; the server-opened "voice-events" channel received via
+    // ondatachannel below is what the app actually talks over.
+    realtimePeerConnection.createDataChannel("voice-events-bootstrap");
     realtimePeerConnection.ondatachannel = function (event) {
       attachRealtimeDataChannel(event.channel);
     };
@@ -931,8 +968,10 @@
       setDiagnostic("vad", "IDLE", "diag-idle");
       setVoiceOrbState("listening", "Listening…", "Speak naturally. Server VAD is listening.");
       showVoiceControls("listening");
+      refreshVoiceProviderStatus();
     } else if (event.type === "session.updated") {
       if (event.status === "prepared") {
+        refreshVoiceProviderStatus();
         setVoiceOrbState("listening", "Listening\u2026", "Speech stack is ready. Speak naturally.");
       } else if (event.status === "audio_track_received") {
         setDiagnostic("server_audio", "TRACK RECEIVED", "diag-ready");
@@ -958,12 +997,18 @@
       setDiagnostic("vad", "IDLE", "diag-idle");
       setDiagnostic("stt", "TRANSCRIBING", "diag-transcribing");
       setVoiceOrbState("transcribing", "Transcribing…", "Converting your speech to text.");
+    } else if (event.type === "transcript.partial") {
+      const partialText = event.text || "";
+      if (voiceInterim) {
+        voiceInterim.textContent = partialText ? "\u201C" + partialText + "\u2026\u201D" : "";
+      }
     } else if (event.type === "transcript.final") {
       const text = event.text || "";
       voiceFinalTranscriptBuffer = text;
       if (messageInput) messageInput.value = text;
       updateVoiceTranscriptReview(text);
       appendMessage("You", text);
+      if (voiceInterim) voiceInterim.textContent = "";
       setDiagnostic("stt", "READY", "diag-ready");
       setDiagnostic("agent", "THINKING", "diag-thinking");
       setVoiceOrbState("thinking", "Thinking…", "Your receptionist is checking the appointment system.");
@@ -1458,25 +1503,38 @@
   recognition = initSpeechRecognition();
   showVoiceChannel("web");
 
-  // Restore conversation if both thread_id and transcript exist, otherwise start genuinely fresh
+  // Restore the conversation whenever a thread_id was saved. The visible
+  // transcript cache is a display convenience only — its absence (e.g. a
+  // voice-only session where no message happened to render yet, or the
+  // cache was cleared independently) must NOT be treated as a signal to
+  // discard a live server-side conversation/thread. Only an explicit
+  // "New Conversation" click may reset conversation identity.
   const savedTranscript = loadTranscriptFromStorage();
   const savedThreadId = sessionStorage.getItem(STORAGE_KEY_THREAD);
 
-  if (savedThreadId && savedTranscript && savedTranscript.length > 0) {
+  if (savedThreadId) {
     currentThreadId = savedThreadId;
     if (chatTranscript) {
       chatTranscript.textContent = "";
-      savedTranscript.forEach(function (item) {
-        appendMessage(item.sender, item.text, false);
-      });
+      if (savedTranscript && savedTranscript.length > 0) {
+        savedTranscript.forEach(function (item) {
+          appendMessage(item.sender, item.text, false);
+        });
+      } else {
+        // Thread exists server-side but nothing rendered locally yet
+        // (e.g. reload right after connecting Voice, before any turn
+        // completed) - reattach silently instead of losing the thread.
+        appendMessage("Receptionist",
+          "Welcome back! Continuing your existing conversation.", false
+        );
+      }
     }
-    if (quickStartChips && savedTranscript.length > 1) {
+    if (quickStartChips && savedTranscript && savedTranscript.length > 1) {
       quickStartChips.style.display = "none";
     }
   } else {
-    // Stale or missing session parts: start genuinely fresh
+    // No saved thread at all: start genuinely fresh.
     currentThreadId = null;
-    sessionStorage.removeItem(STORAGE_KEY_THREAD);
     sessionStorage.removeItem(STORAGE_KEY_TRANSCRIPT);
     if (chatTranscript) {
       chatTranscript.textContent = "";

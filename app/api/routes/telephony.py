@@ -66,7 +66,13 @@ async def twilio_media_stream(websocket: WebSocket) -> None:
     if runtime is None:
         await websocket.close(code=1011)
         return
-    voice_service: VoiceSessionService = runtime.voice_session_service
+    # Twilio/PSTN deliberately uses the dedicated legacy-provider voice session
+    # service so the browser Web Call V2 provider upgrade cannot change phone
+    # call audio behaviour; falls back to the shared instance only if the
+    # dedicated telephony service was not constructed (e.g. in older runtimes).
+    voice_service: VoiceSessionService = (
+        getattr(runtime, "voice_session_service_telephony", None) or runtime.voice_session_service
+    )
     adapter = TwilioTelephonyAdapter(websocket)
     await websocket.accept()
 

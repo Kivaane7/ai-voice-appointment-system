@@ -22,11 +22,13 @@ from app.services.knowledge import KnowledgeService
 from app.services.outcomes import ConversationOutcomeService
 from app.services.rescheduling import RescheduleExecutionService
 from app.services.rescheduling_conversation import RescheduleConversationService
-from app.voice.providers import (
-    FasterWhisperSpeechToText,
-    PocketTextToSpeech,
-    SileroVoiceActivityDetector,
+from app.voice.provider_registry import (
+    create_legacy_speech_to_text_adapter,
+    create_legacy_text_to_speech_adapter,
+    create_speech_to_text_adapter,
+    create_text_to_speech_adapter,
 )
+from app.voice.providers import SileroVoiceActivityDetector
 from app.voice.session import VoiceSessionService
 
 CheckpointFactory = Callable[[Settings], CheckpointResource]
@@ -40,6 +42,7 @@ class AgentRuntime:
     service: ConversationAgentService
     checkpoint_resource: CheckpointResource
     voice_session_service: VoiceSessionService | None = None
+    voice_session_service_telephony: VoiceSessionService | None = None
 
     def close(self) -> None:
         """Release checkpoint resources safely."""
@@ -112,11 +115,26 @@ def create_agent_runtime(
                 session_factory=get_session_factory(),
             ),
         )
+        # Browser Web Call V2 pipeline: Moonshine STT / Kokoro TTS primary, with the
+        # legacy faster-whisper/PocketTTS adapters as configured runtime fallbacks.
         voice_session_service = VoiceSessionService(
             service,
             vad_factory=SileroVoiceActivityDetector,
-            speech_to_text=FasterWhisperSpeechToText(),
-            text_to_speech=PocketTextToSpeech(),
+            speech_to_text=create_speech_to_text_adapter(settings),
+            text_to_speech=create_text_to_speech_adapter(settings),
+            observability=ConversationOutcomeService(
+                organisation_slug=settings.demo_organisation_slug,
+                session_factory=get_session_factory(),
+            ),
+        )
+        # Twilio/PSTN keeps the original faster-whisper/PocketTTS stack untouched,
+        # on its own VoiceSessionService instance so the browser provider upgrade
+        # cannot change phone-call audio behaviour.
+        voice_session_service_telephony = VoiceSessionService(
+            service,
+            vad_factory=SileroVoiceActivityDetector,
+            speech_to_text=create_legacy_speech_to_text_adapter(),
+            text_to_speech=create_legacy_text_to_speech_adapter(),
             observability=ConversationOutcomeService(
                 organisation_slug=settings.demo_organisation_slug,
                 session_factory=get_session_factory(),
@@ -126,6 +144,7 @@ def create_agent_runtime(
             service=service,
             checkpoint_resource=checkpoint_resource,
             voice_session_service=voice_session_service,
+            voice_session_service_telephony=voice_session_service_telephony,
         )
     except Exception:
         checkpoint_resource.close()

@@ -516,6 +516,45 @@ def test_demo_route_without_trailing_slash() -> None:
         assert "text/html" in response.headers["content-type"]
 
 
+def test_demo_diagnostics_panel_exposes_stt_and_tts_provider_slots() -> None:
+    """The readiness diagnostics panel shows the active STT/TTS provider without paths."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/")
+        assert response.status_code == 200
+        html = response.text
+        assert 'id="diag-stt-provider"' in html
+        assert 'id="diag-tts-provider"' in html
+        assert 'id="voice-interim"' in html
+
+
+def test_demo_js_renders_partial_transcript_without_appending_a_chat_message() -> None:
+    """Partial transcripts update the interim live-preview element only, never appendMessage."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js = response.text
+        assert '"transcript.partial"' in js
+        partial_branch = js.split('"transcript.partial"')[1].split('"transcript.final"')[0]
+        assert "voiceInterim" in partial_branch
+        assert "appendMessage" not in partial_branch
+
+
+def test_demo_js_fetches_voice_provider_status() -> None:
+    """The demo UI calls the safe provider-status endpoint for readiness diagnostics."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js = response.text
+        assert "/voice/providers/status" in js
+        assert "refreshVoiceProviderStatus" in js
+
+
 def test_no_secrets_or_model_urls_in_static_files() -> None:
     """Verify static browser files contain no API keys, db details, .env or Google model URLs."""
 

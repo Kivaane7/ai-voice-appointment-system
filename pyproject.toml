@@ -25,6 +25,8 @@ dependencies = [
     "soundfile>=0.14,<1.0",
     "twilio>=9.0,<10.0",
     "uvicorn[standard]>=0.34",
+    "useful-moonshine-onnx>=20251120",
+    "kokoro-onnx>=0.6.1,<0.7.0",
 ]
 
 [project.optional-dependencies]

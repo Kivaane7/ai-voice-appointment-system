@@ -287,6 +287,16 @@ async def realtime_voice(websocket: WebSocket) -> None:
                 pass
 
 
+@router.get("/providers/status")
+async def voice_providers_status(request: Request) -> dict[str, Any]:
+    """Return safe (no filesystem paths) active STT/TTS provider diagnostics."""
+
+    runtime = getattr(request.app.state, "agent_runtime", None)
+    if runtime is None or runtime.voice_session_service is None:
+        raise HTTPException(status_code=503, detail="Agent runtime is unavailable.")
+    return runtime.voice_session_service.provider_status()
+
+
 @router.post("/webrtc/offer", response_model=WebRTCOfferResponse)
 async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOfferResponse:
     """Accept a browser WebRTC offer and attach it to the shared voice session."""

@@ -1,6 +1,7 @@
 """Authoritative realtime voice session layer."""
 
 import base64
+import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -8,6 +9,8 @@ from typing import Callable, Protocol
 from uuid import uuid4
 
 from sqlalchemy.orm import Session
+
+logger = logging.getLogger(__name__)
 
 from app.services.agent import ConversationAgentService
 from app.voice.audio import VOICE_SAMPLE_RATE, validate_pcm16_mono_16khz
@@ -21,6 +24,14 @@ from app.voice.contracts import (
     VoiceActivityDetector,
     VoiceSessionStatus,
 )
+from app.voice.turn_taking import TurnPolicy, resolve_turn_policy
+
+_PARTIAL_TRANSCRIPT_MIN_NEW_BYTES = int(VOICE_SAMPLE_RATE * 0.6) * 2  # ~600ms of new audio
+_PARTIAL_TRANSCRIPT_MAX_BUFFER_SECONDS = 20.0
+# Real, measurable latency between "synthesis finished" and "the response
+# event batch has actually reached the transport and mic frame processing
+# resumed" - see the comment at active_generation_expires_at below.
+_RESPONSE_DELIVERY_MARGIN_SECONDS = 1.5
 
 
 class VoiceSessionError(RuntimeError):
@@ -95,6 +106,12 @@ class VoiceSessionState:
     failure_message: str | None = None
     had_user_text: bool = False
     had_assistant_text: bool = False
+    turn_policy: TurnPolicy = TurnPolicy.EAGER
+    last_assistant_text: str | None = None
+    partial_transcript_bytes_at_last_run: int = 0
+    last_partial_text: str = ""
+    partial_transcript_count: int = 0
+    active_generation_expires_at: float | None = None
 
 
 class VoiceSessionService:
@@ -271,6 +288,8 @@ class VoiceSessionService:
         agent_seconds = agent_done - agent_started
         state.agent_ready_perf = agent_done
         state.thread_id = result.thread_id
+        state.last_assistant_text = result.response
+        state.turn_policy = resolve_turn_policy(result.response)
         self._sync_observability(state)
         if not self.is_generation_active(voice_session_id, generation_id):
             return [final_event, created]
@@ -312,25 +331,49 @@ class VoiceSessionService:
         if state.vad is None or self._speech_to_text is None:
             raise VoiceSessionError("Realtime speech adapters are not configured.")
 
+        self._expire_generation_if_due(state)
+
+        if hasattr(state.vad, "set_turn_policy"):
+            try:
+                state.vad.set_turn_policy(state.turn_policy)
+            except Exception:
+                pass
+
         emitted: list[VoiceEvent] = []
         vad_events = state.vad.accept_audio(frame)
 
         if VoiceEventType.SPEECH_STARTED in vad_events:
             emitted.extend(self.interrupt_for_barge_in(voice_session_id))
             state.utterance_buffer.clear()
+            state.partial_transcript_bytes_at_last_run = 0
+            state.last_partial_text = ""
+            state.partial_transcript_count = 0
             if state.status in {VoiceSessionStatus.IDLE, VoiceSessionStatus.INTERRUPTED}:
                 self.start_listening(voice_session_id)
             emitted.append(self._record(state, VoiceEventType.SPEECH_STARTED))
 
         if state.status == VoiceSessionStatus.LISTENING:
             state.utterance_buffer.extend(frame.payload)
+            partial_event = self._maybe_emit_partial_transcript(state)
+            if partial_event is not None:
+                emitted.append(partial_event)
 
         if VoiceEventType.SPEECH_STOPPED in vad_events:
             state.speech_stopped_perf = time.perf_counter()
             emitted.append(self._record(state, VoiceEventType.SPEECH_STOPPED))
             self.stop_listening(voice_session_id)
-            speech = bytes(state.utterance_buffer)
+            # Prefer the VAD's own onset-inclusive buffer when available: the
+            # detector needs a lead-in window before it can confirm speech
+            # has started, so our own utterance_buffer (which only starts
+            # accumulating once SPEECH_STARTED fires) is missing that
+            # leading audio - often the most informative part of a short
+            # word. Fall back to utterance_buffer for VAD implementations
+            # that don't expose this (e.g. the deterministic test/dev VAD).
+            vad_audio = getattr(state.vad, "last_utterance_audio", None)
+            speech = bytes(vad_audio) if vad_audio else bytes(state.utterance_buffer)
             state.utterance_buffer.clear()
+            state.partial_transcript_bytes_at_last_run = 0
+            state.last_partial_text = ""
             try:
                 result = self._speech_to_text.transcribe(speech, sample_rate=VOICE_SAMPLE_RATE)
             except Exception as stt_err:
@@ -360,6 +403,18 @@ class VoiceSessionService:
             )
 
             if result.text.strip():
+                stt_provider = getattr(
+                    self._speech_to_text, "active_provider_name", type(self._speech_to_text).__name__
+                )
+                logger.info(
+                    "voice_transcript_committed voice_session_id=%s thread_id=%s stt_provider=%s "
+                    "partial_count=%s final_transcript=%r",
+                    voice_session_id,
+                    state.thread_id,
+                    stt_provider,
+                    state.partial_transcript_count,
+                    result.text.strip(),
+                )
                 emitted.extend(
                     self.accept_final_transcript(
                         voice_session_id,
@@ -413,9 +468,67 @@ class VoiceSessionService:
                             if state.status == VoiceSessionStatus.SPEAKING:
                                 self._transition(state, VoiceSessionStatus.IDLE)
             else:
+                stt_provider = getattr(
+                    self._speech_to_text, "active_provider_name", type(self._speech_to_text).__name__
+                )
+                logger.info(
+                    "voice_transcript_empty_ignored voice_session_id=%s thread_id=%s stt_provider=%s "
+                    "partial_count=%s audio_seconds=%.2f",
+                    voice_session_id,
+                    state.thread_id,
+                    stt_provider,
+                    state.partial_transcript_count,
+                    result.duration_seconds,
+                )
                 state.speech_stopped_perf = None
                 self.start_listening(voice_session_id)
         return emitted
+
+    def _maybe_emit_partial_transcript(self, state: VoiceSessionState) -> VoiceEvent | None:
+        """Emit a throttled, non-committing partial transcript preview while listening.
+
+        Never invokes the conversation agent; the committed transcript remains
+        exclusively sourced from the VAD SPEECH_STOPPED -> transcribe() path.
+        """
+
+        stt = self._speech_to_text
+        if stt is None or not hasattr(stt, "transcribe_partial"):
+            return None
+        buffer_len = len(state.utterance_buffer)
+        if buffer_len - state.partial_transcript_bytes_at_last_run < _PARTIAL_TRANSCRIPT_MIN_NEW_BYTES:
+            return None
+        if buffer_len > int(_PARTIAL_TRANSCRIPT_MAX_BUFFER_SECONDS * VOICE_SAMPLE_RATE) * 2:
+            return None
+        state.partial_transcript_bytes_at_last_run = buffer_len
+        try:
+            text = stt.transcribe_partial(bytes(state.utterance_buffer), sample_rate=VOICE_SAMPLE_RATE)
+        except Exception:
+            return None
+        text = (text or "").strip()
+        if not text or text == state.last_partial_text:
+            return None
+        state.last_partial_text = text
+        state.partial_transcript_count += 1
+        return self.accept_partial_transcript(state.voice_session_id, text)
+
+    def provider_status(self) -> dict[str, dict[str, object]]:
+        """Return safe (no filesystem paths) active-provider diagnostics."""
+
+        def _status(provider: object | None) -> dict[str, object]:
+            if provider is None:
+                return {"active": None}
+            getter = getattr(provider, "status", None)
+            if callable(getter):
+                try:
+                    return dict(getter())
+                except Exception:
+                    return {"active": type(provider).__name__}
+            return {"active": type(provider).__name__}
+
+        return {
+            "stt": _status(self._speech_to_text),
+            "tts": _status(self._text_to_speech),
+        }
 
     def prepare_speech_stack(self) -> dict[str, float]:
         """Warm lazy speech providers once when the first real Web Call starts."""
@@ -520,15 +633,47 @@ class VoiceSessionService:
                     payload=state.latest_latency.as_dict(),
                 )
             )
-            self._complete_assistant_generation(state)
-            if state.status == VoiceSessionStatus.SPEAKING:
-                self._transition(state, VoiceSessionStatus.IDLE)
+            # Synthesis finishing does NOT mean playback has finished on the
+            # browser - WebRTCOutputAudioTrack paces frames out in real time
+            # separately, well after this method returns. Clearing the
+            # generation here immediately would make barge-in stop working
+            # for the whole window while audio is still audibly playing.
+            # Keep it "active" for the estimated playback duration instead;
+            # _expire_generation_if_due() lazily completes it once that
+            # window elapses, checked on the next mic frame (no blocking).
+            #
+            # This timestamp is captured before the (still-pending) response
+            # event batch - including every audio delta - has actually been
+            # sent to the transport, and mic frame processing only resumes
+            # once that whole batch finishes (accept_audio_frame runs one
+            # mic frame fully at a time). _RESPONSE_DELIVERY_MARGIN_SECONDS
+            # accounts for that real, measurable delivery latency so a
+            # genuine interruption arriving right as playback starts isn't
+            # missed simply because the window was measured from the wrong
+            # starting point.
+            state.active_generation_expires_at = time.monotonic() + max(
+                (synthesis.duration_seconds or 0.0) + _RESPONSE_DELIVERY_MARGIN_SECONDS, 0.0
+            )
         return emitted
+
+    def _expire_generation_if_due(self, state: VoiceSessionState) -> None:
+        """Lazily complete a generation once its estimated playback window elapses."""
+
+        if state.active_generation_expires_at is None:
+            return
+        if time.monotonic() < state.active_generation_expires_at:
+            return
+        state.active_generation_expires_at = None
+        if state.active_generation_id is not None:
+            self._complete_assistant_generation(state)
+        if state.status == VoiceSessionStatus.SPEAKING:
+            self._transition(state, VoiceSessionStatus.IDLE)
 
     def interrupt_for_barge_in(self, voice_session_id: str) -> list[VoiceEvent]:
         """Stop assistant output when the customer starts speaking."""
 
         state = self.get_session(voice_session_id)
+        self._expire_generation_if_due(state)
         if not self._is_assistant_output_active(state):
             return []
         state.interruption_count += 1
