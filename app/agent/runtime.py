@@ -126,6 +126,7 @@ def create_agent_runtime(
                 organisation_slug=settings.demo_organisation_slug,
                 session_factory=get_session_factory(),
             ),
+            barge_in_enabled=settings.voice_barge_in_enabled,
         )
         # Twilio/PSTN keeps the original faster-whisper/PocketTTS stack untouched,
         # on its own VoiceSessionService instance so the browser provider upgrade

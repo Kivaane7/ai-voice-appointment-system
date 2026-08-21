@@ -107,6 +107,7 @@ class RescheduleFlowState(BaseModel):
     selected_slot: SelectedSlot | None = None
     proposal: RescheduleProposal | None = None
     confirmation_state: str | None = None
+    pending_phone_digits: str = ""
 
     def clear_target(self, *, keep_preferences: bool = True) -> "RescheduleFlowState":
         return self.model_copy(

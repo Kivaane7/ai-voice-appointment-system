@@ -102,6 +102,12 @@ def lk_phone_policy(value: str) -> str:
         ("next Friday morning", date(2026, 8, 14)),
         ("Monday afternoon", date(2026, 8, 17)),
         ("tomorrow evening", date(2026, 8, 11)),
+        ("the twenty-fourth of August", date(2026, 8, 24)),
+        ("twenty fourth of august", date(2026, 8, 24)),
+        ("august twenty-fourth", date(2026, 8, 24)),
+        ("the first of august", date(2027, 8, 1)),
+        ("the thirty-first of august", date(2026, 8, 31)),
+        ("the twentieth of august", date(2026, 8, 20)),
     ],
 )
 def test_natural_date_parser_uses_business_local_today(raw, expected) -> None:
@@ -677,6 +683,18 @@ def test_slot_ordinal_selection_maps_exact_current_displayed_candidate() -> None
 
     assert resolve_displayed_slot_option("9th slot", options) == options[8]
     assert resolve_displayed_slot_option("slot 9", options) == options[8]
+
+
+def test_slot_selection_natural_phrase_aliases_all_map_to_the_same_option() -> None:
+    options = [
+        displayed_slot_option(index, hour=8 + index, staff_name=f"Staff {index}")
+        for index in range(1, 5)
+    ]
+
+    for phrase in ("first", "first one", "option one", "slot one", "number one"):
+        assert resolve_displayed_slot_option(phrase, options) == options[0]
+    for phrase in ("second", "second one", "option two", "slot two", "number two"):
+        assert resolve_displayed_slot_option(phrase, options) == options[1]
 
 
 def booking_proposal() -> BookingProposal:

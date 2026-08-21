@@ -318,6 +318,30 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
         thread_id=offer.thread_id,
         channel="WEBRTC",
     )
+    # Deliver every voice event to the client the instant it's recorded,
+    # rather than batching the whole STT->agent->TTS pipeline's events and
+    # sending them only after the entire (blocking, worker-thread) turn
+    # finishes. This is what makes SPEECH_STOPPED/TRANSCRIPT_FINAL/
+    # RESPONSE_TEXT_DONE arrive as soon as each stage actually completes -
+    # no VAD/STT/TTS/WebRTC logic is touched, only delivery timing.
+    # _record() may fire this from a worker thread (accept_audio_frame runs
+    # under asyncio.to_thread), so scheduling must be thread-safe. A
+    # handful of call sites below still need a *guaranteed*, synchronous
+    # send (e.g. right before tearing down the transport) - both paths
+    # dedupe by object identity so an event is never delivered twice.
+    _webrtc_offer_loop = asyncio.get_running_loop()
+    _sent_event_ids: set[int] = set()
+
+    async def _send_voice_event_once(event: VoiceEvent) -> None:
+        if id(event) in _sent_event_ids:
+            return
+        _sent_event_ids.add(id(event))
+        await transport.send_event(event)
+
+    def _dispatch_voice_event_immediately(event: VoiceEvent) -> None:
+        asyncio.run_coroutine_threadsafe(_send_voice_event_once(event), _webrtc_offer_loop)
+
+    voice_state.on_event = _dispatch_voice_event_immediately
     metadata = create_connection_metadata(
         voice_session_id=voice_state.voice_session_id,
         thread_id=voice_state.thread_id,
@@ -408,24 +432,29 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                             )
                         )
                         return
-                    events = await asyncio.to_thread(
+                    # No explicit send here: voice_state.on_event already
+                    # delivered every event produced during this call the
+                    # instant each one was recorded (see registration above).
+                    await asyncio.to_thread(
                         _process_final_transcript_sync,
                         voice_service,
                         voice_state.voice_session_id,
                         event.text,
                     )
-                    await _emit_transport_events(transport, events)
                 elif event.type == "response.cancel":
-                    await transport.send_event(
-                        voice_service.cancel_active_response(voice_state.voice_session_id)
-                    )
+                    voice_service.cancel_active_response(voice_state.voice_session_id)
                 elif event.type == "session.close":
-                    await transport.send_event(
-                        voice_service.close_session(
-                            voice_state.voice_session_id,
-                            reason="client_stop",
-                        ).events[-1]
+                    # Unlike the other branches, this event's delivery must
+                    # be guaranteed to complete BEFORE close_peer() tears
+                    # down the transport - on_event only *schedules* the
+                    # send (thread-safe fire-and-forget), which races with
+                    # an immediate teardown. Send it directly and skip the
+                    # scheduled duplicate via the sent-ids guard below.
+                    closed_state = voice_service.close_session(
+                        voice_state.voice_session_id,
+                        reason="client_stop",
                     )
+                    await _send_voice_event_once(closed_state.events[-1])
                     await close_peer()
                 else:
                     transport._data_channel.send(
@@ -517,13 +546,18 @@ async def webrtc_offer(request: Request, offer: WebRTCOfferRequest) -> WebRTCOff
                                         },
                                     )
                                     await send_webrtc_audio_status("normalized_audio_signal")
-                        events = await asyncio.to_thread(
+                        # No explicit send here: voice_state.on_event
+                        # already delivered every event produced during
+                        # this call (SPEECH_STOPPED, TRANSCRIPT_FINAL,
+                        # RESPONSE_TEXT_DONE, RESPONSE_AUDIO_DELTA, ...) the
+                        # instant each one was recorded, well before this
+                        # synchronous call returns.
+                        await asyncio.to_thread(
                             _process_audio_frame_sync,
                             voice_service,
                             voice_state.voice_session_id,
                             internal,
                         )
-                        await _emit_transport_events(transport, events)
             except (MediaStreamError, asyncio.CancelledError):
                 logger.info(
                     "webrtc_audio_track_ended",

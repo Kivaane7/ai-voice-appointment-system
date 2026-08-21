@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import asyncio
 import base64
+import json
 
 import av
 import numpy as np
@@ -399,6 +400,15 @@ def test_webrtc_transport_enqueues_audio_and_cancels_stale_generation() -> None:
                 },
             )
         )
+        # RESPONSE_AUDIO_DELTA must go ONLY through the native RTP audio
+        # track, never also over the data channel - the browser's shared
+        # event handler would otherwise decode and play the same audio a
+        # second time through an independent, unsynchronized path,
+        # overlapping with the native track and producing broken/crackling
+        # playback.
+        assert channel.sent == []
+        assert not track._queue.empty()
+
         await transport.send_event(
             VoiceEvent(
                 type=VoiceEventType.RESPONSE_CANCELLED,
@@ -407,7 +417,9 @@ def test_webrtc_transport_enqueues_audio_and_cancels_stale_generation() -> None:
             )
         )
         await transport.close()
-        assert len(channel.sent) == 2
+        assert len(channel.sent) == 1
+        sent_types = [json.loads(item)["type"] for item in channel.sent]
+        assert sent_types == ["response.cancelled"]
 
     asyncio.run(run())
 

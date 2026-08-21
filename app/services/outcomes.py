@@ -13,9 +13,17 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.agent.model_registry import resolve_model_profile
 from app.core.config import Settings
 from app.db.models.ai import AIConversation, AIMessage, ConversationOutcome, VoiceSession
-from app.db.models.appointment import Appointment, AppointmentReminder, CalendarSync
+from app.db.models.appointment import (
+    Appointment,
+    AppointmentReminder,
+    CalendarSync,
+    Location,
+    Service,
+    Staff,
+)
 from app.db.models.handoff import HumanHandoff
 from app.db.models.tenancy import Organisation
 from app.services.calendar_sync import CalendarSyncService
@@ -158,6 +166,19 @@ class IntegrationStatusItem(BaseModel):
     details: str
 
 
+@dataclass(frozen=True)
+class ThreadAppointmentRecall:
+    """Trusted, DB-grounded appointment facts for a same-thread recall answer."""
+
+    reference: str
+    status: str
+    service_name: str
+    staff_name: str
+    location_name: str | None
+    start_time: datetime
+    end_time: datetime
+
+
 class ConversationOutcomeService:
     """Tenant-scoped service for recording interaction outcomes and querying operational data."""
 
@@ -232,6 +253,56 @@ class ConversationOutcomeService:
             "failure_reason": outcome.failure_reason,
             "created_at": self._isoformat_utc(outcome.created_at),
         }
+
+    def get_current_appointment_for_thread(
+        self,
+        session: Session,
+        *,
+        thread_id: str,
+    ) -> ThreadAppointmentRecall | None:
+        """Return the trusted, persisted appointment this SAME thread most
+        recently booked or rescheduled - never any other thread's booking.
+
+        This is the sole grounding source for retrospective in-conversation
+        questions like "What appointment did I just book?": it is scoped
+        strictly to `thread_id` (the caller's own conversation/workflow
+        state), so it cannot be used to retrieve an unrelated customer's
+        appointment - a customer can only recall what their own thread
+        actually did, never look anyone else's booking up this way.
+        """
+
+        organisation_id = self._organisation_id(session)
+        outcome = session.scalar(
+            select(ConversationOutcome)
+            .where(
+                ConversationOutcome.organisation_id == organisation_id,
+                ConversationOutcome.thread_id == thread_id,
+                ConversationOutcome.outcome_type.in_(("BOOKED", "RESCHEDULED")),
+                ConversationOutcome.appointment_id.is_not(None),
+            )
+            .order_by(ConversationOutcome.id.desc())
+        )
+        if outcome is None or outcome.appointment_id is None:
+            return None
+        row = session.execute(
+            select(Appointment, Service.name, Staff.name, Location.name)
+            .join(Service, Service.id == Appointment.service_id)
+            .join(Staff, Staff.id == Appointment.staff_id)
+            .outerjoin(Location, Location.id == Appointment.location_id)
+            .where(Appointment.id == outcome.appointment_id)
+        ).first()
+        if row is None:
+            return None
+        appointment, service_name, staff_name, location_name = row
+        return ThreadAppointmentRecall(
+            reference=appointment.reference,
+            status=appointment.status,
+            service_name=service_name,
+            staff_name=staff_name,
+            location_name=location_name,
+            start_time=appointment.start_time,
+            end_time=appointment.end_time,
+        )
 
     def _resolve_voice_session_outcome(
         self,
@@ -979,6 +1050,7 @@ class ConversationOutcomeService:
         """Return integration statuses without making network calls or exposing secrets."""
         cal_configured = CalendarSyncService.provider_configured(settings)
         gemini_configured = bool(settings.google_api_key or getattr(settings, "gemini_api_key", None))
+        active_model_id = resolve_model_profile(settings.ai_model_profile).model_id
 
         return [
             IntegrationStatusItem(
@@ -986,7 +1058,7 @@ class ConversationOutcomeService:
                 category="Intelligence",
                 status="CONFIGURED" if gemini_configured else "NOT_CONFIGURED",
                 details=(
-                    f"Active model: {settings.gemini_model}"
+                    f"Active model: {active_model_id}"
                     if gemini_configured
                     else "Deterministic fallback active."
                 ),

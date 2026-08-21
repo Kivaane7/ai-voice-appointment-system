@@ -21,7 +21,14 @@ class TurnPolicy(StrEnum):
     PATIENT = "PATIENT"
 
 
-EAGER_SILENCE_MS = 500
+# Real human evidence: "Hello ... I would like to book an appointment"
+# (one sentence with a natural mid-sentence pause) was split into two
+# separate committed turns, each answered separately with a confusing gap
+# in between. A brief conversational pause between clauses routinely
+# exceeds 500ms, so EAGER was ending the turn mid-sentence. 700ms keeps
+# ordinary short-answer endpointing snappy while giving a normal breath/
+# clause pause enough room to not be mistaken for the end of the turn.
+EAGER_SILENCE_MS = 700
 PATIENT_SILENCE_MS = 1100
 
 _PATIENT_HINT_PATTERN = re.compile(

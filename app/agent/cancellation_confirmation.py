@@ -10,11 +10,17 @@ CancellationDecision = Literal["CONFIRM", "REJECT", "AMBIGUOUS"]
 
 _CONFIRM = {
     "yes",
+    "yeah",
+    "yep",
     "yes please",
     "yes this one",
     "yes confirm",
     "confirm",
+    "confirmed",
     "confirm it",
+    "go ahead",
+    "okay",
+    "ok",
     "okay confirm",
     "oki confirm",
     "ok confirm",
@@ -22,11 +28,16 @@ _CONFIRM = {
     "please confirm",
     "confirm cancellation",
     "cancel it",
+    "yes cancel it",
     "proceed",
+    "mhm",
+    "mm hmm",
+    "uh huh",
 }
 _REJECT = {
     "no",
     "no thanks",
+    "not yet",
     "keep it",
     "dont cancel",
     "do not cancel",
@@ -37,7 +48,18 @@ _REJECT = {
     "leave it",
     "dont do that",
     "do not do that",
+    "thats wrong",
 }
+
+# Priority negation signal, checked before the fuzzy confirm-token fallback -
+# see app.agent.confirmation for the identical rationale used in booking
+# confirmation. Deliberately excludes "cancel"/"cancelled": those words are
+# themselves the AFFIRMATIVE intent in this flow ("cancel it" means yes,
+# cancel the appointment), unlike in booking confirmation.
+_NEGATION_SIGNAL_PATTERN = re.compile(
+    r"\b(no|not|dont|wrong|incorrect|mistake|stop|forget|never|leave|keep)\b"
+)
+_CONFIRM_TOKEN_PATTERN = re.compile(r"\bconfirm(?:ed)?\b")
 
 
 def _normalize(value: str) -> str:
@@ -64,10 +86,12 @@ def decide_cancellation_with_context(
     ):
         return "AMBIGUOUS"
     normalized = _normalize(value)
+    if normalized in _REJECT or _NEGATION_SIGNAL_PATTERN.search(normalized):
+        return "REJECT"
     if normalized in _CONFIRM:
         return "CONFIRM"
-    if normalized in _REJECT:
-        return "REJECT"
+    if _CONFIRM_TOKEN_PATTERN.search(normalized):
+        return "CONFIRM"
     return "AMBIGUOUS"
 
 
@@ -82,7 +106,7 @@ def cancellation_confirmation_summary(proposal: CancellationProposal) -> str:
         f"Date: {friendly_date(appointment.starts_at)}\n"
         f"Time: {friendly_time_range(appointment.starts_at, appointment.ends_at)}\n"
         f"Location: {location}\n"
-        "Would you like me to cancel this appointment?"
+        "Would you like me to cancel this appointment? Say yes to cancel, or no to keep it."
     )
 
 

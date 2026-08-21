@@ -132,6 +132,7 @@ def proposal_input(proposal: BookingProposal) -> dict[str, object]:
     ("message", "expected"),
     [
         ("confirm booking", "CONFIRM"),
+        ("Confirm the booking.", "CONFIRM"),
         ("Yes, book it!", "CONFIRM"),
         ("  PROCEED with booking. ", "CONFIRM"),
         ("reject", "REJECT"),
@@ -293,6 +294,59 @@ def test_maybe_while_pending_is_ambiguous() -> None:
     from app.agent.confirmation import decide_confirmation_with_context
 
     assert decide_confirmation_with_context("maybe", flow, pending) == "AMBIGUOUS"
+
+
+def test_stt_mangled_confirm_phrases_confirm_while_pending() -> None:
+    """Real human evidence: STT mangled 'confirm booking' into phrases like
+    'Confirmed booking.' and 'Confirm the king.' - these must still resolve
+    to CONFIRM while a validated proposal is genuinely pending, since only
+    exact-vocabulary matching failed here, not the customer's intent."""
+
+    proposal = make_proposal()
+    flow, pending = make_contexts_for_proposal(proposal)
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert decide_confirmation_with_context("Confirmed booking.", flow, pending) == "CONFIRM"
+    assert decide_confirmation_with_context("Confirm the king.", flow, pending) == "CONFIRM"
+    assert decide_confirmation_with_context("confirm the booking", flow, pending) == "CONFIRM"
+
+
+def test_mangled_confirm_phrase_outside_pending_does_not_authorize() -> None:
+    """The same tolerant "confirm the king"-style matching must never fire
+    without a genuinely pending, matching proposal - it must not be usable
+    to create or authorize anything out of context."""
+
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert decide_confirmation_with_context("Confirm the king.", None, None) == "AMBIGUOUS"
+
+
+def test_non_lexical_affirmative_sounds_confirm_only_while_pending() -> None:
+    """STT-recognized non-lexical affirmatives (mhm/mm-hmm/uh-huh) must
+    confirm only while a matching proposal is genuinely pending, and never
+    globally (the standalone conservative parser must reject them)."""
+
+    proposal = make_proposal()
+    flow, pending = make_contexts_for_proposal(proposal)
+    from app.agent.confirmation import decide_confirmation_with_context, parse_confirmation_decision
+
+    assert decide_confirmation_with_context("mhm", flow, pending) == "CONFIRM"
+    assert decide_confirmation_with_context("mm-hmm", flow, pending) == "CONFIRM"
+    assert decide_confirmation_with_context("uh-huh", flow, pending) == "CONFIRM"
+    assert parse_confirmation_decision("mhm") != "CONFIRM"
+
+
+def test_negation_and_correction_language_takes_priority_while_pending() -> None:
+    """Negation/correction language must never be overridden by an
+    incidental confirm-shaped word in the same message."""
+
+    proposal = make_proposal()
+    flow, pending = make_contexts_for_proposal(proposal)
+    from app.agent.confirmation import decide_confirmation_with_context
+
+    assert decide_confirmation_with_context("don't confirm", flow, pending) == "REJECT"
+    assert decide_confirmation_with_context("that's wrong", flow, pending) == "REJECT"
+    assert decide_confirmation_with_context("change the phone", flow, pending) != "CONFIRM"
 
 
 def test_no_while_pending_is_reject() -> None:

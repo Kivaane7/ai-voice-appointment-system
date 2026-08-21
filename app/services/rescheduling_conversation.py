@@ -29,7 +29,12 @@ from app.services.availability import AvailabilityService
 from app.services.cancellation import CancellationVerificationService
 from app.services.conversation_boundaries import appointment_scope_boundary_response
 from app.services.customer_input import CustomerInputError, parse_natural_date, parse_phone_field
-from app.services.customer_input import PhonePolicy, normalize_configured_phone, normalize_public_reference
+from app.services.customer_input import (
+    PhonePolicy,
+    accumulate_phone_digits,
+    normalize_configured_phone,
+    normalize_public_reference,
+)
 from app.services.display_formatting import friendly_date, friendly_time_range
 
 _REFERENCE_PATTERN = re.compile(r"\bAPT-[A-Z0-9]{4,28}\b", re.IGNORECASE)
@@ -129,6 +134,23 @@ class RescheduleConversationService:
                 demo_phone_region=settings.demo_phone_region,
                 demo_organisation_slug=settings.demo_organisation_slug,
                 organisation_slug=settings.demo_organisation_slug,
+            ),
+        )
+
+    @staticmethod
+    def _extract_phone_with_accumulation(
+        message: str, *, pending_digits: str
+    ) -> tuple[str | None, str]:
+        """Same shared fragment-accumulation contract booking/cancellation
+        use - see accumulate_phone_digits."""
+
+        match = _PHONE_PATTERN.search(message)
+        phone_text = match.group(0) if match is not None else message
+        return accumulate_phone_digits(
+            phone_text,
+            pending_digits=pending_digits,
+            parse=lambda raw: parse_phone_field(
+                raw, RescheduleConversationService._normalize_verification_phone
             ),
         )
 
@@ -679,7 +701,12 @@ class RescheduleConversationService:
                     )
 
         reference = state.appointment_reference or self._extract_reference(user_message)
-        phone = state.normalized_phone or self._extract_phone(user_message)
+        if state.normalized_phone is not None:
+            phone, pending_phone_digits = state.normalized_phone, ""
+        else:
+            phone, pending_phone_digits = self._extract_phone_with_accumulation(
+                user_message, pending_digits=state.pending_phone_digits
+            )
         parsed_date = self._parse_contextual_date(user_message, state)
         parsed_time = self._parse_time_preference(user_message)
         if parsed_date is None and self._uses_same_date(user_message):
@@ -692,6 +719,7 @@ class RescheduleConversationService:
             update={
                 "appointment_reference": reference,
                 "normalized_phone": phone,
+                "pending_phone_digits": pending_phone_digits,
                 "requested_date": requested_date,
                 "time_preference": time_preference,
             },
@@ -713,11 +741,25 @@ class RescheduleConversationService:
                         RescheduleFlowState(active=True),
                     )
                 return self._candidate_response(appointments, state)
+            if pending_phone_digits:
+                digits_so_far = len(pending_phone_digits)
+                return RescheduleConversationResult(
+                    f"Got it, I have {digits_so_far} digits so far. Please "
+                    "continue with the rest of your phone number.",
+                    state,
+                )
             return RescheduleConversationResult(
                 "Please provide your appointment reference or the phone number used for the booking.",
                 state,
             )
         if phone is None:
+            if pending_phone_digits:
+                digits_so_far = len(pending_phone_digits)
+                return RescheduleConversationResult(
+                    f"Got it, I have {digits_so_far} digits so far. Please "
+                    "continue with the rest of your phone number.",
+                    state,
+                )
             out_of_scope = self._out_of_scope_interruption_response(user_message)
             if out_of_scope is not None:
                 return RescheduleConversationResult(out_of_scope, state)

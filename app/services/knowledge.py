@@ -279,8 +279,17 @@ class KnowledgeService:
             if hit.score >= self._min_score and hit.source.category in requested_categories
         ]
         selected_hits = self._unique_category_hits(grounded_hits)
-        if len(selected_hits) < 2:
-            selected_hits = [hits[0]]
+        # A raw lexical top score alone does not prove topical relevance
+        # (e.g. "transport" can share enough common words with an unrelated
+        # service description to clear min_score). Only content whose own
+        # category matches what the question is actually asking about is
+        # ever used as an answer; when nothing does - whether because no
+        # category could be inferred from the question at all, or because
+        # none of the retrieved hits matched the inferred category - that is
+        # exactly the "no verified information" case, not a reason to
+        # silently substitute the highest-scoring unrelated hit.
+        if not selected_hits:
+            return self._fallback()
         if len(selected_hits) == 1:
             top = selected_hits[0]
             return KnowledgeAnswer(

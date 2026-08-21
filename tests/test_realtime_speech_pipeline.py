@@ -204,8 +204,12 @@ def test_audio_turn_lifecycle_uses_same_conversation_agent_and_tts() -> None:
     runtime = Runtime()
     state = runtime.voice_session_service.create_session(thread_id="shared-thread")
 
-    first = make_audio_frame(sine_pcm16(duration_seconds=0.25).payload, sequence=1)
-    second = make_audio_frame(sine_pcm16(duration_seconds=0.25).payload, sequence=2)
+    # 1.0s per frame: long enough that the captured utterance duration stays
+    # plausible for the canned "I want to book an appointment" transcript
+    # under the turn-quality gate's speaking-rate sanity check - this fake
+    # VAD/STT pair models session-lifecycle wiring, not real audio timing.
+    first = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=1)
+    second = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=2)
 
     events = runtime.voice_session_service.accept_audio_frame(
         state.voice_session_id,
@@ -258,9 +262,9 @@ def test_websocket_accepts_binary_pcm_and_emits_transcript_text_and_audio() -> N
         with client.websocket_connect("/voice/realtime") as websocket:
             websocket.send_json({"type": "session.create", "thread_id": str(uuid4())})
             created = websocket.receive_json()
-            websocket.send_bytes(sine_pcm16(duration_seconds=0.25).payload)
+            websocket.send_bytes(sine_pcm16(duration_seconds=1.0).payload)
             first = websocket.receive_json()
-            websocket.send_bytes(sine_pcm16(duration_seconds=0.25).payload)
+            websocket.send_bytes(sine_pcm16(duration_seconds=1.0).payload)
             received = [websocket.receive_json() for _ in range(6)]
 
     assert created["type"] == "session.created"
@@ -299,12 +303,12 @@ def test_thread_continuity_across_chat_and_web_call() -> None:
 
     runtime.voice_session_service.accept_audio_frame(
         state.voice_session_id,
-        make_audio_frame(sine_pcm16(duration_seconds=0.2).payload, sequence=1),
+        make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=1),
         session="db-session",
     )
     runtime.voice_session_service.accept_audio_frame(
         state.voice_session_id,
-        make_audio_frame(sine_pcm16(duration_seconds=0.2).payload, sequence=2),
+        make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=2),
         session="db-session",
     )
 

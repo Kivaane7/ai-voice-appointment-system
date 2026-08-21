@@ -41,6 +41,12 @@ _MODEL_PROFILES: dict[str, ModelProfile] = {
         model_id="gemini-3.6-flash",
         label="Latest balanced comparison",
     ),
+    "model_4": ModelProfile(
+        key="model_4",
+        provider="gemini",
+        model_id="gemini-3.7-flash",
+        label="Optional temporary candidate - not the default; see docs/model_reply_evaluation.md for known empty-content/latency risk",
+    ),
 }
 
 MODEL_PROFILES: Mapping[str, ModelProfile] = MappingProxyType(_MODEL_PROFILES)

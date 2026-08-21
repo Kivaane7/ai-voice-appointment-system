@@ -22,6 +22,7 @@ from app.services.conversation_boundaries import appointment_scope_boundary_resp
 from app.services.customer_input import (
     CustomerInputError,
     PhonePolicy,
+    accumulate_phone_digits,
     normalize_configured_phone,
     normalize_public_reference,
     parse_phone_field,
@@ -143,6 +144,26 @@ class CancellationConversationService:
             return None
 
     @staticmethod
+    def _extract_phone_with_accumulation(
+        message: str, *, pending_digits: str
+    ) -> tuple[str | None, str]:
+        """Same shared fragment-accumulation contract booking uses (see
+        accumulate_phone_digits) - a spoken phone number given across
+        several short utterances ("077" ... "123" ... "1234") must resolve
+        the same way here as it does during booking, not require the full
+        number in one breath."""
+
+        match = _PHONE_PATTERN.search(message)
+        phone_text = match.group(0) if match is not None else message
+        return accumulate_phone_digits(
+            phone_text,
+            pending_digits=pending_digits,
+            parse=lambda raw: parse_phone_field(
+                raw, CancellationConversationService._normalize_verification_phone
+            ),
+        )
+
+    @staticmethod
     def _normalize_verification_phone(value: str) -> str:
         settings = get_settings()
         return normalize_configured_phone(
@@ -225,12 +246,23 @@ class CancellationConversationService:
             )
 
         state["active"] = True
-        phone = (
-            str(state["normalized_phone"])
-            if isinstance(state.get("normalized_phone"), str)
-            else self._extract_phone(user_message)
-        )
+        if isinstance(state.get("normalized_phone"), str):
+            phone = str(state["normalized_phone"])
+        else:
+            pending_digits = state.get("pending_phone_digits")
+            phone, pending_digits = self._extract_phone_with_accumulation(
+                user_message,
+                pending_digits=pending_digits if isinstance(pending_digits, str) else "",
+            )
+            state["pending_phone_digits"] = pending_digits
         if phone is None:
+            if state.get("pending_phone_digits"):
+                digits_so_far = len(str(state["pending_phone_digits"]))
+                return ViewAppointmentsConversationResult(
+                    f"Got it, I have {digits_so_far} digits so far. Please "
+                    "continue with the rest of your phone number.",
+                    state,
+                )
             return ViewAppointmentsConversationResult(
                 "What phone number was used for the appointment?",
                 state,
@@ -407,15 +439,28 @@ class CancellationConversationService:
                     )
 
         reference = state.appointment_reference or self._extract_reference(user_message)
-        phone = state.normalized_phone or self._extract_phone(user_message)
+        if state.normalized_phone is not None:
+            phone, pending_phone_digits = state.normalized_phone, ""
+        else:
+            phone, pending_phone_digits = self._extract_phone_with_accumulation(
+                user_message, pending_digits=state.pending_phone_digits
+            )
         state = state.model_copy(
             update={
                 "appointment_reference": reference,
                 "normalized_phone": phone,
+                "pending_phone_digits": pending_phone_digits,
             },
             deep=True,
         )
         if reference is None and phone is None:
+            if pending_phone_digits:
+                digits_so_far = len(pending_phone_digits)
+                return CancellationConversationResult(
+                    f"Got it, I have {digits_so_far} digits so far. Please "
+                    "continue with the rest of your phone number.",
+                    state,
+                )
             out_of_scope = self._out_of_scope_interruption_response(user_message)
             if out_of_scope is not None:
                 return CancellationConversationResult(out_of_scope, state)
@@ -440,6 +485,13 @@ class CancellationConversationService:
                 state=state,
             )
         if phone is None:
+            if pending_phone_digits:
+                digits_so_far = len(pending_phone_digits)
+                return CancellationConversationResult(
+                    f"Got it, I have {digits_so_far} digits so far. Please "
+                    "continue with the rest of your phone number.",
+                    state,
+                )
             out_of_scope = self._out_of_scope_interruption_response(user_message)
             if out_of_scope is not None:
                 return CancellationConversationResult(out_of_scope, state)

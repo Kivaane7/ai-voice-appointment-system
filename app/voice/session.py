@@ -2,6 +2,7 @@
 
 import base64
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -13,6 +14,7 @@ from sqlalchemy.orm import Session
 logger = logging.getLogger(__name__)
 
 from app.services.agent import ConversationAgentService
+from app.services.speech_text import render_speech_text
 from app.voice.audio import VOICE_SAMPLE_RATE, validate_pcm16_mono_16khz
 from app.voice.contracts import (
     AudioFrame,
@@ -28,6 +30,99 @@ from app.voice.turn_taking import TurnPolicy, resolve_turn_policy
 
 _PARTIAL_TRANSCRIPT_MIN_NEW_BYTES = int(VOICE_SAMPLE_RATE * 0.6) * 2  # ~600ms of new audio
 _PARTIAL_TRANSCRIPT_MAX_BUFFER_SECONDS = 20.0
+_SELF_ECHO_MIN_WORDS = 3
+_SELF_ECHO_WORD_OVERLAP_RATIO = 0.7
+_SELF_ECHO_WORD_OVERLAP_RATIO_DURING_WARMUP = 0.5
+# Mirrors the same problem LiveKit's aec_warmup_duration addresses: the
+# first moments of assistant playback are when acoustic echo cancellation
+# has had the least time to converge, so echo bleed-through is most likely
+# right after synthesis begins. We stay conservative for a local browser
+# demo (LiveKit's own default is 3s, which would make barge-in feel
+# unusably slow here) - this only slightly tightens the echo-similarity
+# threshold during this window; it never blocks or delays genuine
+# barge-in, which is still decided by content, not by a hard mute.
+_AEC_WARMUP_SECONDS = 0.85
+
+# TURN QUALITY GATE - rejects a committed transcript that could not
+# plausibly have come from the captured audio, without any hardcoded
+# word/phrase blacklist (generic by construction: it only ever looks at
+# text length vs. audio duration and a repeated-token ratio).
+_MIN_UTTERANCE_SECONDS_FOR_COMMIT = 0.05
+# A fast human speaker rarely exceeds ~200 wpm (~17 chars/sec including
+# spaces); this leaves generous headroom above that before treating a
+# transcript as implausible for its audio duration.
+_MAX_PLAUSIBLE_CHARS_PER_SECOND = 22.0
+_MIN_CHARS_FOR_RATE_CHECK = 16
+# Catches runaway token repetition ("800-800-800-800-...") independent of
+# the rate check above (a long repeated pattern can sometimes still stay
+# under the chars/sec ceiling for a longer captured utterance).
+_MAX_PLAUSIBLE_TOKEN_REPEAT_COUNT = 5
+
+
+def _looks_like_pathological_hallucination(text: str, duration_seconds: float) -> bool:
+    """Detect STT output that could not plausibly represent the captured
+    audio - a signature of decoder hallucination/runaway repetition, not
+    genuine speech. Deliberately generic: judges only apparent speaking
+    rate and token repetition, never any specific word, phrase, or digit
+    sequence."""
+
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if len(stripped) >= _MIN_CHARS_FOR_RATE_CHECK and duration_seconds > 0:
+        chars_per_second = len(stripped) / duration_seconds
+        if chars_per_second > _MAX_PLAUSIBLE_CHARS_PER_SECOND:
+            return True
+    tokens = re.findall(r"[a-z0-9]+", stripped.casefold())
+    if len(tokens) >= _MAX_PLAUSIBLE_TOKEN_REPEAT_COUNT:
+        longest_run = 1
+        current_run = 1
+        for previous, current in zip(tokens, tokens[1:]):
+            if current == previous:
+                current_run += 1
+                longest_run = max(longest_run, current_run)
+            else:
+                current_run = 1
+        if longest_run >= _MAX_PLAUSIBLE_TOKEN_REPEAT_COUNT:
+            return True
+    return False
+
+
+def _normalize_for_echo_compare(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9\s]", " ", text.casefold()).split())
+
+
+def _looks_like_self_echo(
+    candidate: str,
+    assistant_text: str | None,
+    *,
+    overlap_ratio: float = _SELF_ECHO_WORD_OVERLAP_RATIO,
+) -> bool:
+    """Detect the assistant's own last spoken text leaking back through the
+    microphone and being transcribed as if it were the customer speaking.
+
+    Deliberately conservative: short genuine replies ("yes", "slot one")
+    are never flagged (too few words to judge safely), and only text that
+    is a near-verbatim echo - a substring of the assistant's own sentence,
+    or heavily overlapping words with it - counts as self-echo. A real
+    barge-in with different content ("wait, I want to reschedule instead")
+    shares no meaningful overlap and is never affected.
+    """
+
+    if not assistant_text:
+        return False
+    normalized_candidate = _normalize_for_echo_compare(candidate)
+    normalized_assistant = _normalize_for_echo_compare(assistant_text)
+    if not normalized_candidate or not normalized_assistant:
+        return False
+    if normalized_candidate in normalized_assistant:
+        return True
+    candidate_words = normalized_candidate.split()
+    if len(candidate_words) < _SELF_ECHO_MIN_WORDS:
+        return False
+    assistant_words = set(normalized_assistant.split())
+    overlap = sum(1 for word in candidate_words if word in assistant_words)
+    return (overlap / len(candidate_words)) >= overlap_ratio
 # Real, measurable latency between "synthesis finished" and "the response
 # event batch has actually reached the transport and mic frame processing
 # resumed" - see the comment at active_generation_expires_at below.
@@ -112,6 +207,24 @@ class VoiceSessionState:
     last_partial_text: str = ""
     partial_transcript_count: int = 0
     active_generation_expires_at: float | None = None
+    # True only when THIS utterance's SPEECH_STARTED coincided with active
+    # assistant playback. The barge-in for it is now PROVISIONAL: the
+    # assistant's generation is not cancelled at SPEECH_STARTED anymore -
+    # only once SPEECH_STOPPED + STT confirm the utterance is genuine
+    # (non-empty, not a self-echo of the assistant's own last text) does
+    # interrupt_for_barge_in() actually run, at which point this is used to
+    # scope the self-echo guard narrowly to only that utterance.
+    utterance_followed_active_playback: bool = False
+    # perf_counter() when the current active_generation_id was minted -
+    # used only for the AEC warm-up window (see _AEC_WARMUP_SECONDS).
+    active_generation_started_at: float | None = None
+    # Optional synchronous hook fired the moment each event is recorded
+    # (still within accept_audio_frame()'s single call/thread) - lets the
+    # transport layer flush an event to the client immediately instead of
+    # waiting for the whole STT->agent->TTS pipeline to finish before any
+    # of it is visible. Never touched by domain/VAD/STT/TTS logic itself;
+    # purely a delivery-timing hook the API layer can register.
+    on_event: Callable[["VoiceEvent"], None] | None = None
 
 
 class VoiceSessionService:
@@ -146,6 +259,11 @@ class VoiceSessionService:
         },
         VoiceSessionStatus.SPEAKING: {
             VoiceSessionStatus.IDLE,
+            # A provisional interruption (SPEECH_STARTED while the
+            # assistant is actively playing) now runs STT for confirmation
+            # BEFORE cancelling the generation, so the session must reach
+            # TRANSCRIBING without first stepping through INTERRUPTED.
+            VoiceSessionStatus.TRANSCRIBING,
             VoiceSessionStatus.INTERRUPTED,
             VoiceSessionStatus.ENDED,
             VoiceSessionStatus.ERROR,
@@ -170,6 +288,7 @@ class VoiceSessionService:
         speech_to_text: SpeechToTextAdapter | None = None,
         text_to_speech: TextToSpeechAdapter | None = None,
         observability: VoiceSessionObservability | None = None,
+        barge_in_enabled: bool = True,
     ) -> None:
         self._agent_service = agent_service
         self._vad_factory = vad_factory
@@ -178,6 +297,14 @@ class VoiceSessionService:
         self._sessions: dict[str, VoiceSessionState] = {}
         self._closed_sessions: dict[str, VoiceSessionState] = {}
         self._observability = observability
+        # Demo-safety escape hatch (VOICE_BARGE_IN_ENABLED): when False, the
+        # assistant still listens while speaking (mic stays connected) but
+        # playback-phase input is never used to interrupt or commit a turn -
+        # the utterance is simply discarded and normal listening resumes
+        # once the assistant finishes. Full-duplex guarded barge-in (the
+        # existing provisional/confirmed lifecycle) stays intact and is the
+        # default; this only adds a fallback, it does not replace it.
+        self._barge_in_enabled = barge_in_enabled
 
     def create_session(
         self,
@@ -278,6 +405,12 @@ class VoiceSessionService:
             generation_id=generation_id,
             payload={"status": VoiceSessionStatus.THINKING.value},
         )
+        logger.info(
+            "agent_turn_started voice_session_id=%s thread_id=%s generation_id=%s",
+            voice_session_id,
+            state.thread_id,
+            generation_id,
+        )
         agent_started = time.perf_counter()
         result = self._agent_service.respond(
             transcript,
@@ -331,6 +464,22 @@ class VoiceSessionService:
         if state.vad is None or self._speech_to_text is None:
             raise VoiceSessionError("Realtime speech adapters are not configured.")
 
+        # Half-duplex demo-safety (VOICE_BARGE_IN_ENABLED=false): once one
+        # accepted utterance has started TRANSCRIBING/THINKING, no new
+        # semantic turn may be committed until that one finishes and the
+        # session returns to LISTENING - "one accepted utterance -> one
+        # agent turn". The mic stays technically connected (VAD still runs
+        # so the transcript-in-progress can be discarded cleanly on the
+        # next real frame) but audio is not fed into a new STT/agent cycle
+        # while a turn is already in flight. Guarded full-duplex barge-in
+        # (VOICE_BARGE_IN_ENABLED=true) is completely unaffected by this -
+        # it has its own provisional/confirmed interruption lifecycle.
+        if not self._barge_in_enabled and state.status in {
+            VoiceSessionStatus.TRANSCRIBING,
+            VoiceSessionStatus.THINKING,
+        }:
+            return []
+
         self._expire_generation_if_due(state)
 
         if hasattr(state.vad, "set_turn_policy"):
@@ -343,7 +492,19 @@ class VoiceSessionService:
         vad_events = state.vad.accept_audio(frame)
 
         if VoiceEventType.SPEECH_STARTED in vad_events:
-            emitted.extend(self.interrupt_for_barge_in(voice_session_id))
+            # PROVISIONAL barge-in: when the assistant is actively playing,
+            # SPEECH_STARTED alone no longer cancels its generation - VAD
+            # cannot distinguish acoustic self-echo from genuine speech, and
+            # cancelling immediately (the previous behaviour) is exactly
+            # what produced false barge-ins on the assistant's own voice
+            # bleeding into the mic (interruption_count=14 in the real
+            # human session). The generation is only actually cancelled
+            # once SPEECH_STOPPED + STT confirm real content below. The mic
+            # stays live and this utterance is still buffered either way.
+            assistant_active_at_onset = self._is_assistant_output_active(state)
+            state.utterance_followed_active_playback = assistant_active_at_onset
+            if not assistant_active_at_onset:
+                emitted.extend(self.interrupt_for_barge_in(voice_session_id))
             state.utterance_buffer.clear()
             state.partial_transcript_bytes_at_last_run = 0
             state.last_partial_text = ""
@@ -351,8 +512,14 @@ class VoiceSessionService:
             if state.status in {VoiceSessionStatus.IDLE, VoiceSessionStatus.INTERRUPTED}:
                 self.start_listening(voice_session_id)
             emitted.append(self._record(state, VoiceEventType.SPEECH_STARTED))
+            logger.info(
+                "speech_started voice_session_id=%s thread_id=%s assistant_active=%s",
+                voice_session_id,
+                state.thread_id,
+                assistant_active_at_onset,
+            )
 
-        if state.status == VoiceSessionStatus.LISTENING:
+        if state.status == VoiceSessionStatus.LISTENING or state.utterance_followed_active_playback:
             state.utterance_buffer.extend(frame.payload)
             partial_event = self._maybe_emit_partial_transcript(state)
             if partial_event is not None:
@@ -374,6 +541,24 @@ class VoiceSessionService:
             state.utterance_buffer.clear()
             state.partial_transcript_bytes_at_last_run = 0
             state.last_partial_text = ""
+            utterance_sample_count = len(speech) // 2
+            utterance_buffer_ms = round((utterance_sample_count / float(VOICE_SAMPLE_RATE)) * 1000, 1)
+            stt_provider_name = getattr(
+                self._speech_to_text, "active_provider_name", type(self._speech_to_text).__name__
+            )
+            logger.info(
+                "speech_stopped voice_session_id=%s thread_id=%s utterance_buffer_ms=%s samples=%s",
+                voice_session_id,
+                state.thread_id,
+                utterance_buffer_ms,
+                utterance_sample_count,
+            )
+            logger.info(
+                "stt_started voice_session_id=%s thread_id=%s provider=%s",
+                voice_session_id,
+                state.thread_id,
+                stt_provider_name,
+            )
             try:
                 result = self._speech_to_text.transcribe(speech, sample_rate=VOICE_SAMPLE_RATE)
             except Exception as stt_err:
@@ -401,6 +586,116 @@ class VoiceSessionService:
                 if state.speech_stopped_perf is not None
                 else None
             )
+            logger.info(
+                "stt_result voice_session_id=%s thread_id=%s text_length=%s stt_ms=%s",
+                voice_session_id,
+                state.thread_id,
+                len(result.text.strip()),
+                stt_ms,
+            )
+
+            transcript_text = result.text.strip()
+            utterance_duration_seconds = utterance_sample_count / float(VOICE_SAMPLE_RATE)
+
+            if transcript_text and _looks_like_pathological_hallucination(
+                transcript_text, utterance_duration_seconds
+            ):
+                logger.info(
+                    "voice_turn_rejected voice_session_id=%s thread_id=%s "
+                    "reason=pathological_hallucination text_length=%s utterance_ms=%s",
+                    voice_session_id,
+                    state.thread_id,
+                    len(transcript_text),
+                    utterance_buffer_ms,
+                )
+                state.utterance_followed_active_playback = False
+                self.start_listening(voice_session_id)
+                return emitted
+
+            if transcript_text and utterance_duration_seconds < _MIN_UTTERANCE_SECONDS_FOR_COMMIT:
+                logger.info(
+                    "voice_turn_rejected voice_session_id=%s thread_id=%s "
+                    "reason=insufficient_speech_evidence text_length=%s utterance_ms=%s",
+                    voice_session_id,
+                    state.thread_id,
+                    len(transcript_text),
+                    utterance_buffer_ms,
+                )
+                state.utterance_followed_active_playback = False
+                self.start_listening(voice_session_id)
+                return emitted
+
+            followed_active_playback = state.utterance_followed_active_playback
+            state.utterance_followed_active_playback = False
+            within_aec_warmup = (
+                followed_active_playback
+                and state.active_generation_started_at is not None
+                and (time.monotonic() - state.active_generation_started_at) < _AEC_WARMUP_SECONDS
+            )
+            is_self_echo = (
+                transcript_text
+                and followed_active_playback
+                and _looks_like_self_echo(
+                    transcript_text,
+                    state.last_assistant_text,
+                    overlap_ratio=(
+                        _SELF_ECHO_WORD_OVERLAP_RATIO_DURING_WARMUP
+                        if within_aec_warmup
+                        else _SELF_ECHO_WORD_OVERLAP_RATIO
+                    ),
+                )
+            )
+            if is_self_echo:
+                logger.info(
+                    "voice_transcript_self_echo_ignored voice_session_id=%s thread_id=%s "
+                    "text_length=%s within_aec_warmup=%s",
+                    voice_session_id,
+                    state.thread_id,
+                    len(transcript_text),
+                    within_aec_warmup,
+                )
+                self.start_listening(voice_session_id)
+                return emitted
+
+            if followed_active_playback and not transcript_text:
+                # No usable transcript materialized while the assistant was
+                # playing - nothing was ever confirmed as genuine speech,
+                # so the generation was never cancelled. Resume cleanly.
+                logger.info(
+                    "voice_provisional_interruption_not_confirmed voice_session_id=%s "
+                    "thread_id=%s",
+                    voice_session_id,
+                    state.thread_id,
+                )
+                self.start_listening(voice_session_id)
+                return emitted
+
+            if followed_active_playback and not self._barge_in_enabled:
+                # Demo-safety half-duplex mode: a genuine interruption was
+                # detected, but VOICE_BARGE_IN_ENABLED is off - discard this
+                # playback-phase utterance without cancelling the assistant
+                # or committing a turn, and simply resume listening once it
+                # finishes speaking on its own.
+                logger.info(
+                    "voice_barge_in_disabled_ignoring_utterance voice_session_id=%s "
+                    "thread_id=%s",
+                    voice_session_id,
+                    state.thread_id,
+                )
+                self.start_listening(voice_session_id)
+                return emitted
+
+            if followed_active_playback:
+                # Confirmed genuine interruption: non-empty, not a self-echo.
+                # Only now does the assistant's generation actually get
+                # cancelled - exactly once, immediately before the human's
+                # transcript is committed below.
+                logger.info(
+                    "voice_barge_in_confirmed voice_session_id=%s thread_id=%s",
+                    voice_session_id,
+                    state.thread_id,
+                )
+                emitted.extend(self.interrupt_for_barge_in(voice_session_id))
 
             if result.text.strip():
                 stt_provider = getattr(
@@ -441,7 +736,7 @@ class VoiceSessionService:
                         emitted.extend(
                             self.synthesize_response_audio(
                                 voice_session_id,
-                                text,
+                                render_speech_text(text),
                                 generation_id=response_done.generation_id,
                             )
                         )
@@ -651,9 +946,11 @@ class VoiceSessionService:
             # genuine interruption arriving right as playback starts isn't
             # missed simply because the window was measured from the wrong
             # starting point.
-            state.active_generation_expires_at = time.monotonic() + max(
+            now = time.monotonic()
+            state.active_generation_expires_at = now + max(
                 (synthesis.duration_seconds or 0.0) + _RESPONSE_DELIVERY_MARGIN_SECONDS, 0.0
             )
+            state.active_generation_started_at = now
         return emitted
 
     def _expire_generation_if_due(self, state: VoiceSessionState) -> None:
@@ -664,6 +961,7 @@ class VoiceSessionService:
         if time.monotonic() < state.active_generation_expires_at:
             return
         state.active_generation_expires_at = None
+        state.active_generation_started_at = None
         if state.active_generation_id is not None:
             self._complete_assistant_generation(state)
         if state.status == VoiceSessionStatus.SPEAKING:
@@ -714,6 +1012,7 @@ class VoiceSessionService:
         if state.generation_id == cancelled_generation:
             state.generation_id += 1
         state.active_generation_id = None
+        state.active_generation_started_at = None
         self._transition(state, VoiceSessionStatus.INTERRUPTED)
         return self._record(
             state,
@@ -842,6 +1141,7 @@ class VoiceSessionService:
 
     def _complete_assistant_generation(self, state: VoiceSessionState) -> None:
         state.active_generation_id = None
+        state.active_generation_started_at = None
 
     def _sync_observability(
         self,
@@ -936,4 +1236,14 @@ class VoiceSessionService:
             payload=payload,
         )
         state.events.append(event)
+        if state.on_event is not None:
+            try:
+                state.on_event(event)
+            except Exception:
+                logger.warning(
+                    "voice_on_event_hook_failed voice_session_id=%s event_type=%s",
+                    state.voice_session_id,
+                    event_type.value,
+                    exc_info=True,
+                )
         return event

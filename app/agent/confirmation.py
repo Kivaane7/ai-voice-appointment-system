@@ -19,6 +19,7 @@ _CONFIRM = {
     "yeah confirm",
     "yes this one",
     "confirm booking",
+    "confirm the booking",
     "yes book it",
     "proceed with booking",
 }
@@ -47,23 +48,42 @@ _CHANGE = {
 _NATURAL_AFFIRMATIVES = {
     "book it",
     "confirm",
+    "confirmed",
+    "confirm it",
     "confirm booking",
+    "confirmed booking",
+    "confirm the booking",
     "go ahead",
     "ok",
     "okay",
     "oki",
     "sure",
+    "correct",
+    "thats right",
+    "please do",
+    "do it",
+    "proceed",
     "yes",
     "yes confirm",
     "yes please",
     "yeah",
     "yep",
     "yes this one",
+    # STT-recognized non-lexical affirmative sounds - normalized here
+    # exactly as _normalized_decision_text() would render them (hyphens
+    # collapse to spaces). Only trusted in this state-scoped path, never
+    # the standalone conservative parser.
+    "mhm",
+    "mm hmm",
+    "uh huh",
 }
 
 _NATURAL_NEGATIVES = {
     "no",
     "no thanks",
+    "not yet",
+    "dont confirm",
+    "do not confirm",
     "dont book it",
     "do not book",
     "cancel this booking",
@@ -72,7 +92,25 @@ _NATURAL_NEGATIVES = {
     "stop",
     "forget it",
     "leave it",
+    "thats wrong",
 }
+
+# Priority negation/correction signal - checked BEFORE the fuzzy confirm-token
+# fallback below, so an STT-mangled "confirm ..." phrase can never accidentally
+# authorize a write when the customer is actually declining or correcting
+# something ("don't confirm", "that's wrong", "change the phone").
+_NEGATION_SIGNAL_PATTERN = re.compile(
+    r"\b(no|not|dont|wrong|incorrect|mistake|stop|forget|never|leave)\b"
+)
+
+# Real-model STT frequently mangles the word "booking" while still getting
+# "confirm"/"confirmed" right (e.g. "Confirm the king.", "Confirmed booking."
+# recognized as something else). When no negation/correction language is
+# present and a validated proposal is genuinely pending, a clear confirm-verb
+# token is trusted on its own - this is intentionally scoped to ONLY the
+# state-bound path below, never the standalone conservative parser, so an
+# out-of-context "confirm" can never create or authorize anything.
+_CONFIRM_TOKEN_PATTERN = re.compile(r"\bconfirm(?:ed)?\b")
 
 
 def _normalized_decision_text(value: str) -> str:
@@ -129,10 +167,17 @@ def decide_confirmation_with_context(
     flow_prop_id = flow_prop.get("proposal_id")
 
     if flow_conf == "pending_confirmation" and prop_id and flow_prop_id == prop_id:
+        # Negation/correction language always wins, even over an
+        # otherwise-recognizable confirm word in the same utterance.
+        if normalized in _NATURAL_NEGATIVES or _NEGATION_SIGNAL_PATTERN.search(normalized):
+            return "REJECT"
         if normalized in _NATURAL_AFFIRMATIVES:
             return "CONFIRM"
-        if normalized in _NATURAL_NEGATIVES:
-            return "REJECT"
+        # Tolerant fallback for STT-mangled confirm phrases ("confirm the
+        # king") - only reachable here, only while a real proposal is
+        # pending, and only after the negation check above has cleared.
+        if _CONFIRM_TOKEN_PATTERN.search(normalized):
+            return "CONFIRM"
 
     # fallback
     return parse_confirmation_decision(value)
@@ -169,7 +214,7 @@ def booking_confirmation_summary(proposal: BookingProposal) -> str:
         f"Location: {location}\n"
         f"Customer: {customer_name}\n"
         f"Phone: {customer_phone}\n"
-        "Would you like me to confirm this booking? You can say 'confirm booking' or simply 'yes', or tell me what you would like to change."
+        "Would you like me to confirm this booking? Say yes to confirm, or tell me what you'd like to change."
     )
 
 

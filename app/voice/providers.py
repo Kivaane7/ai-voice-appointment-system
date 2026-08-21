@@ -88,12 +88,47 @@ class EnergyVoiceActivityDetector:
         return events
 
 
+_VAD_MAX_UTTERANCE_SECONDS = 12.0
+# A real browser mic (room tone, fan noise, echo-cancellation artifacts) can
+# emit low-level sound often enough that Silero's own internal merging (any
+# gap under min_silence_duration_ms gets bridged into one continuous speech
+# segment) keeps pushing the detected speech end forward indefinitely, so
+# trailing_silence below never crosses the endpointing threshold. The
+# synthetic Kokoro-generated + digital-silence audio used in
+# tests/test_web_call_v2_live_integration.py has no such noise floor, so this
+# never reproduces there - only against a real microphone. This ceiling is a
+# conservative last-resort forced endpoint so a turn always completes even
+# when noise prevents natural silence detection; it does not shorten normal
+# trailing-silence endpointing for a real pause.
+
+
 class SileroVoiceActivityDetector:
-    """Silero VAD adapter with isolated per-session buffering/state."""
+    """Stateful STREAMING Silero VAD using the official VADIterator API.
+
+    The previous implementation re-ran batch get_speech_timestamps() over
+    an ever-growing buffer on every incoming frame - the wrong abstraction
+    for a live microphone: any transient noise anywhere in the buffer could
+    push the detected "last speech end" forward indefinitely, so real
+    trailing silence never registered (noise-bridging / stuck "speaking").
+    VADIterator is Silero's own documented real-time streaming API: it
+    consumes fixed 512-sample (32ms @ 16kHz) chunks and carries the model's
+    recurrent state across calls, exactly like a live ASR/VAD pipeline is
+    meant to run - no batch re-scanning, no manually reimplemented VAD math.
+    """
+
+    # Silero's v5 streaming models require EXACTLY this many samples per
+    # call at 16kHz (256 at 8kHz) - not a tunable, a hard model contract.
+    _CHUNK_SAMPLES = 512
+    _CHUNK_BYTES = _CHUNK_SAMPLES * 2
+    # Bound the idle (never-triggered) raw-audio buffer so it can't grow
+    # unboundedly during long silence - unrelated to endpointing, purely a
+    # memory cap mirroring the previous implementation's same safeguard.
+    _MAX_IDLE_BUFFER_SECONDS = 2.0
 
     def __init__(self, config: SileroVadConfig | None = None) -> None:
         self.config = config or SileroVadConfig()
-        self._model = None
+        self._raw_model = None
+        self._iterator = None
         self.reset()
 
     def set_turn_policy(self, policy: TurnPolicy) -> None:
@@ -104,70 +139,96 @@ class SileroVoiceActivityDetector:
         target_ms = silence_duration_ms_for_policy(policy)
         if self.config.min_silence_duration_ms != target_ms:
             self.config = replace(self.config, min_silence_duration_ms=target_ms)
+            if self._iterator is not None:
+                self._iterator.min_silence_samples = (
+                    VOICE_SAMPLE_RATE * target_ms / 1000
+                )
 
     def reset(self) -> None:
-        self._buffer = bytearray()
+        self._pending_bytes = bytearray()  # sub-chunk remainder (<512 samples)
+        self._stream_bytes = bytearray()  # raw onset-inclusive audio, offset-tracked
+        self._buffer_offset_samples = 0  # absolute sample index of stream_bytes[0]
         self._speaking = False
-        # Silero needs >=0.3s of buffered audio before it can even confirm
-        # speech has started, so the SPEECH_STARTED event necessarily fires
-        # several frames after the true onset. A caller-side buffer that only
-        # starts accumulating once it observes SPEECH_STARTED would silently
-        # drop that leading ~0.3s - often the most informative part of a
-        # short word ("one", "yes", "slot 1"). This detector's own buffer
-        # already holds that audio continuously; snapshot it here right
-        # before clearing so session.py can use the full, onset-inclusive
+        self._speech_start_sample: int | None = None
+        self._speaking_since: float | None = None
+        # Snapshotted here right before the next utterance starts
+        # overwriting it, so session.py can use the full, onset-inclusive
         # utterance instead of its own late-starting accumulation.
         self.last_utterance_audio: bytes = b""
+        if self._iterator is not None:
+            self._iterator.reset_states()
+
+    def _ensure_iterator(self):
+        if self._iterator is None:
+            from silero_vad import VADIterator, load_silero_vad
+
+            if self._raw_model is None:
+                self._raw_model = load_silero_vad(onnx=True)
+            self._iterator = VADIterator(
+                self._raw_model,
+                threshold=self.config.threshold,
+                sampling_rate=VOICE_SAMPLE_RATE,
+                min_silence_duration_ms=self.config.min_silence_duration_ms,
+                speech_pad_ms=self.config.speech_pad_ms,
+            )
+        return self._iterator
 
     def accept_audio(self, frame: AudioFrame) -> list[VoiceEventType]:
         validate_pcm16_mono_16khz(frame)
-        self._buffer.extend(frame.payload)
-        min_window_bytes = int(VOICE_SAMPLE_RATE * 0.3) * 2
-        if len(self._buffer) < min_window_bytes:
-            return []
-        samples = pcm16_bytes_to_float32(bytes(self._buffer))
-        total_duration = float(samples.shape[0]) / float(VOICE_SAMPLE_RATE)
-        timestamps = self.detect_speech(samples)
+        iterator = self._ensure_iterator()
         events: list[VoiceEventType] = []
-        if timestamps:
-            last_speech_end = float(timestamps[-1]["end"])
-            trailing_silence = total_duration - last_speech_end
-            if not self._speaking:
+        self._pending_bytes.extend(frame.payload)
+        self._stream_bytes.extend(frame.payload)
+
+        while len(self._pending_bytes) >= self._CHUNK_BYTES:
+            chunk_bytes = bytes(self._pending_bytes[: self._CHUNK_BYTES])
+            del self._pending_bytes[: self._CHUNK_BYTES]
+            samples = pcm16_bytes_to_float32(chunk_bytes)
+            result = iterator(samples, return_seconds=False)
+            if result is None:
+                continue
+            if "start" in result and not self._speaking:
                 self._speaking = True
+                self._speech_start_sample = int(result["start"])
+                self._speaking_since = time.monotonic()
                 events.append(VoiceEventType.SPEECH_STARTED)
-            elif self._speaking and trailing_silence >= (self.config.min_silence_duration_ms / 1000.0):
-                self._speaking = False
-                events.append(VoiceEventType.SPEECH_STOPPED)
-                self.last_utterance_audio = bytes(self._buffer)
-                self._buffer.clear()
+            elif "end" in result and self._speaking:
+                events.append(self._finish_utterance(int(result["end"])))
+
+        if self._speaking:
+            # Emergency cap only: never let a single "speaking" segment
+            # grow unboundedly if trailing silence never resolves (e.g.
+            # sustained background noise repeatedly re-triggering the
+            # model). This must never become normal endpointing - normal
+            # turns end via the min_silence_duration_ms path above, long
+            # before this fires.
+            if (
+                self._speaking_since is not None
+                and (time.monotonic() - self._speaking_since) >= _VAD_MAX_UTTERANCE_SECONDS
+            ):
+                end_sample = self._buffer_offset_samples + len(self._stream_bytes) // 2
+                events.append(self._finish_utterance(end_sample))
+                iterator.reset_states()
         else:
-            if self._speaking:
-                self._speaking = False
-                events.append(VoiceEventType.SPEECH_STOPPED)
-                self.last_utterance_audio = bytes(self._buffer)
-                self._buffer.clear()
-            elif len(self._buffer) > int(VOICE_SAMPLE_RATE * 1.5) * 2:
-                retain_bytes = int(VOICE_SAMPLE_RATE * 0.5) * 2
-                del self._buffer[:-retain_bytes]
+            max_bytes = int(VOICE_SAMPLE_RATE * self._MAX_IDLE_BUFFER_SECONDS) * 2
+            if len(self._stream_bytes) > max_bytes:
+                trim = len(self._stream_bytes) - max_bytes
+                del self._stream_bytes[:trim]
+                self._buffer_offset_samples += trim // 2
+
         return events
 
-    def detect_speech(self, samples: "np.ndarray") -> list[dict[str, float]]:
-        """Return Silero timestamps for audio samples."""
-
-        from silero_vad import get_speech_timestamps, load_silero_vad
-
-        if self._model is None:
-            self._model = load_silero_vad(onnx=True)
-        return get_speech_timestamps(
-            samples,
-            self._model,
-            sampling_rate=VOICE_SAMPLE_RATE,
-            threshold=self.config.threshold,
-            min_speech_duration_ms=self.config.min_speech_duration_ms,
-            min_silence_duration_ms=self.config.min_silence_duration_ms,
-            speech_pad_ms=self.config.speech_pad_ms,
-            return_seconds=True,
-        )
+    def _finish_utterance(self, end_sample: int) -> VoiceEventType:
+        start_sample = self._speech_start_sample or self._buffer_offset_samples
+        start_idx = max(0, (start_sample - self._buffer_offset_samples) * 2)
+        end_idx = max(start_idx, (end_sample - self._buffer_offset_samples) * 2)
+        self.last_utterance_audio = bytes(self._stream_bytes[start_idx:end_idx])
+        del self._stream_bytes[:end_idx]
+        self._buffer_offset_samples = max(self._buffer_offset_samples, end_sample)
+        self._speaking = False
+        self._speech_start_sample = None
+        self._speaking_since = None
+        return VoiceEventType.SPEECH_STOPPED
 
 
 @dataclass(frozen=True)

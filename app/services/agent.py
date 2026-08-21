@@ -25,15 +25,33 @@ from app.agent.cancellation import VerifiedAppointment
 from app.agent.rescheduling import RescheduleFlowState
 from app.db.models import AIConversation, AIEvent, AIMessage
 from app.services.booking_conversation import BookingConversationService
+from app.services.customer_input import apply_relative_phone_digit_correction
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.conversation_boundaries import appointment_scope_boundary_response
-from app.services.display_formatting import friendly_date, friendly_time
+from app.services.display_formatting import friendly_date, friendly_time, friendly_time_range
 from app.services.handoff import HumanHandoffService
 from app.services.knowledge import KnowledgeService
 from app.services.outcomes import ConversationOutcomeService
 from app.services.rescheduling_conversation import RescheduleConversationService
 
 logger = logging.getLogger(__name__)
+
+# Same-thread retrospective appointment questions ("What appointment did I
+# just book?", "Which appointment time did I choose?", "When is my
+# appointment?", "What are the details of the appointment we just made?").
+# Matched narrowly enough to not fire on new-booking requests or unrelated
+# questions - see _is_appointment_recall_question.
+_APPOINTMENT_RECALL_PATTERN = re.compile(
+    r"("
+    r"\b(?:what|which)\b.{0,25}\b(?:did|have|has)\b.{0,20}\b(?:i|we|you)\b"
+    r".{0,25}\b(?:book(?:ed)?|choose|chosen|chose|select(?:ed)?|pick(?:ed)?|made|make)\b"
+    r"|\bwhen\s+is\s+my\s+appointment\b"
+    r"|\bwhat\s+time\s+is\s+my\s+appointment\b"
+    r"|\b(?:details?|information)\b.{0,15}\b(?:of|for|about)\b.{0,10}\bappointment\b"
+    r"|\bmy\s+appointment\b.{0,15}\b(?:details?|time|reference)\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
 class AgentGraph(Protocol):
@@ -583,6 +601,51 @@ class ConversationAgentService:
         }
 
     @staticmethod
+    def _is_appointment_recall_question(message: str) -> bool:
+        """True for a retrospective question about an appointment already
+        acted on in this conversation - never a request to book/change one."""
+
+        return bool(_APPOINTMENT_RECALL_PATTERN.search(message))
+
+    def _appointment_recall_response(
+        self,
+        *,
+        session: Session,
+        thread_id: str,
+    ) -> str:
+        """Ground a retrospective appointment question in the SAME thread's
+        actual persisted booking outcome - never in the model's own
+        freeform memory, and never in any other thread's data."""
+
+        no_booking_response = (
+            "I don't have a booking recorded in this conversation yet. "
+            "Would you like to check availability or book an appointment?"
+        )
+        if self._outcome_service is None:
+            return no_booking_response
+        info = self._outcome_service.get_current_appointment_for_thread(
+            session, thread_id=thread_id
+        )
+        if info is None:
+            return no_booking_response
+        if info.status == "CANCELLED":
+            return (
+                f"The appointment from this conversation, {info.reference} for "
+                f"{info.service_name} on {friendly_date(info.start_time)}, was "
+                "cancelled. Would you like to book a new one?"
+            )
+        location_line = f"Location: {info.location_name}\n" if info.location_name else ""
+        return (
+            "Here are the details from this conversation:\n"
+            f"Reference: {info.reference}\n"
+            f"Service: {info.service_name}\n"
+            f"Staff: {info.staff_name}\n"
+            f"Date: {friendly_date(info.start_time)}\n"
+            f"Time: {friendly_time_range(info.start_time, info.end_time)}\n"
+            f"{location_line}"
+        ).strip()
+
+    @staticmethod
     def _booking_correction_kind(message: str) -> str | None:
         normalized = " ".join(
             message.casefold().replace("don't", "dont").strip(" .!?").split()
@@ -596,6 +659,21 @@ class ConversationAgentService:
             or re.search(
                 r"\b(change|update|correct)\b.*\b(phone|number|contact|contact number|mobile)\b",
                 normalized,
+            )
+            # Relative digit correction ("change the last digit to 8",
+            # "last two digits to 89") never mentions phone/number/contact.
+            or re.search(r"\blast\s+(?:\w+\s+)?digits?\b[^\d]*?\bto\s+\d+\b", normalized)
+            # Full replacement expressed without a phone-specific keyword
+            # ("Actually use 0779876543.", "No, that's wrong, 0712345678").
+            or (
+                re.search(
+                    r"\b(wrong|incorrect|mistake|typo|actually|instead|correct|sorry)\b",
+                    normalized,
+                )
+                and re.search(
+                    r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])",
+                    message,
+                )
             )
         )
         wants_name = bool(
@@ -643,18 +721,30 @@ class ConversationAgentService:
             config=graph_config,
         )
         corrected = BookingFlowState.model_validate(booking_flow or {})
+        # A relative digit correction ("change the last digit to 8") needs
+        # the previously-collected phone as its base - wiping it here (as
+        # done below for a full replacement) would destroy the value it
+        # needs to correct against, so it is deliberately preserved and left
+        # for the phone-correction handling inside BookingConversationService
+        # to resolve against the still-present original value.
+        relative_phone_resolvable = correction_kind in {
+            "PHONE",
+            "BOTH",
+        } and apply_relative_phone_digit_correction(
+            user_message, corrected.customer_phone
+        ) is not None
         updates: dict[str, object] = {
             "proposal": None,
             "confirmation_state": None,
         }
-        if correction_kind in {"PHONE", "BOTH"}:
+        if correction_kind in {"PHONE", "BOTH"} and not relative_phone_resolvable:
             updates["customer_phone"] = None
         if correction_kind in {"NAME", "BOTH"}:
             updates["customer_name"] = None
             updates["identity_name_conflict"] = False
         corrected = corrected.model_copy(update=updates, deep=True)
 
-        has_phone_text = bool(
+        has_phone_text = relative_phone_resolvable or bool(
             re.search(
                 r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])",
                 user_message,
@@ -793,18 +883,30 @@ class ConversationAgentService:
                 else None
             )
             prehandled_graph_output = (
-                self._handle_pending_booking_correction(
-                    session=session,
-                    thread_id=str(conversation.thread_id),
-                    user_message=user_message,
-                    graph_config=graph_config,
-                    history=history,
-                    booking_flow=snapshot_values.get("booking_flow"),
-                    pending_proposal=pending_proposal,
-                )
-                if has_pending_interrupt and pending_proposal is not None
+                {
+                    "response": self._appointment_recall_response(
+                        session=session,
+                        thread_id=str(conversation.thread_id),
+                    )
+                }
+                if not has_pending_interrupt
+                and self._is_appointment_recall_question(user_message)
                 else None
             )
+            if prehandled_graph_output is None:
+                prehandled_graph_output = (
+                    self._handle_pending_booking_correction(
+                        session=session,
+                        thread_id=str(conversation.thread_id),
+                        user_message=user_message,
+                        graph_config=graph_config,
+                        history=history,
+                        booking_flow=snapshot_values.get("booking_flow"),
+                        pending_proposal=pending_proposal,
+                    )
+                    if has_pending_interrupt and pending_proposal is not None
+                    else None
+                )
             if (
                 prehandled_graph_output is None
                 and
@@ -930,9 +1032,8 @@ class ConversationAgentService:
                 if decision == "AMBIGUOUS":
                     graph_output = {
                         "response": (
-                            "Please say 'confirm booking' if you would like me "
-                            "to create this appointment, or tell me what you "
-                            "would like to change."
+                            "Say yes if you would like me to confirm this "
+                            "appointment, or tell me what you would like to change."
                         ),
                         "booking_events": [],
                     }

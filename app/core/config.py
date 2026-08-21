@@ -23,7 +23,17 @@ class Settings(BaseSettings):
     # Optional demo phone region (ISO country code) for tenant-specific validation.
     # When set to 'LK' the booking flow will accept Sri Lanka local numbers like
     # 0771234567 and normalize them to +94771234567 for the demo tenant.
-    demo_phone_region: str | None = None
+    demo_phone_region: str | None = "LK"
+    # Demo-safety escape hatch: when False, the browser Web Call assistant
+    # keeps listening while it speaks but never uses playback-phase input
+    # to interrupt or commit a turn (half-duplex). Existing guarded
+    # provisional/confirmed barge-in stays the default (True).
+    # Defaults to half-duplex (False) for CEO-demo stability: guarded
+    # full-duplex barge-in exists and is fully implemented, but has not
+    # separately passed a dedicated human acceptance test free of the
+    # known real-model STT variance seen in bounded integration runs.
+    # Flip to True only after such a verified pass.
+    voice_barge_in_enabled: bool = False
     catalog_result_limit: int = Field(default=10, ge=1, le=50)
     reminder_lead_time_hours: int = Field(default=24, ge=0, le=24 * 30)
     database_url: SecretStr | None = None

@@ -227,9 +227,21 @@ class WebRTCDataChannelTransport:
                 pass
 
     async def send_event(self, event: VoiceEvent) -> None:
-        payload = event_payload(event)
         if event.type == VoiceEventType.RESPONSE_AUDIO_DELTA:
+            # WebRTC has a real native RTP audio track (fed via send_audio
+            # below) - unlike the WebSocket transport, which has no such
+            # track and must ship raw PCM as data-channel messages for
+            # static/demo/app.js's playRealtimeAudioDelta() to decode and
+            # play through the Web Audio API. handleRealtimeVoiceEvent() is
+            # shared by both transports, so sending this payload over the
+            # WebRTC data channel too made the browser play the SAME audio
+            # a second time through that independent, unsynchronized path
+            # simultaneously with the native track - the exact cause of the
+            # reported broken/crackling playback. Audio bytes must only
+            # ever travel over the native track for WebRTC.
             await self.send_audio(event)
+            return
+        payload = event_payload(event)
         if event.type == VoiceEventType.RESPONSE_CANCELLED:
             self._audio_track.cancel_generation(event.generation_id)
         if getattr(self._data_channel, "readyState", None) == "open":
@@ -237,7 +249,7 @@ class WebRTCDataChannelTransport:
                 self._data_channel.send(json.dumps(payload))
             except Exception:
                 pass
-        elif event.type != VoiceEventType.RESPONSE_AUDIO_DELTA:
+        else:
             self._pending_events.append(event)
 
     async def send_audio(self, event: VoiceEvent) -> None:

@@ -39,6 +39,8 @@ from app.services.customer_identity import CustomerIdentityService
 from app.services.customer_input import (
     CustomerInputError,
     PhonePolicy,
+    accumulate_phone_digits,
+    apply_relative_phone_digit_correction,
     normalize_configured_phone,
     parse_natural_date,
     parse_customer_name_field,
@@ -47,6 +49,40 @@ from app.services.customer_input import (
 
 _PHONE_PATTERN = re.compile(
     r"(?<![A-Za-z0-9-])(?:\+|00)?\d[\d\s().-]{5,}\d(?![A-Za-z0-9-])"
+)
+_NAME_FILLER_TOKENS = {
+    "and",
+    "um",
+    "uh",
+    "hmm",
+    "mm",
+    "mm-hmm",
+    "mhm",
+    "okay",
+    "ok",
+    "yes",
+    "no",
+    "thanks",
+    "thank you",
+    "i mean",
+    "let me see",
+    "let me think",
+    "i don't know",
+    "i dont know",
+    "not sure",
+    "hold on",
+    "one moment",
+    "just a moment",
+    "well",
+    "so",
+}
+_PHONE_EDIT_INTENT_PATTERN = re.compile(
+    r"\b(wrong|incorrect|mistake|typo|actually|instead|change|correct|update|sorry)\b",
+    re.IGNORECASE,
+)
+_RETROSPECTIVE_BOOKING_QUESTION_PATTERN = re.compile(
+    r"\b(?:what|which)\b.{0,25}\b(?:did|have|has)\b.{0,15}\b(?:i|we|you)\b.{0,20}\bbook(?:ed)?\b",
+    re.IGNORECASE,
 )
 
 
@@ -96,11 +132,12 @@ class BookingConversationService:
                 r"\b(?:what|which|list|show)\b.*\bservices?\b",
                 normalized,
             )
-            or re.search(
-                r"\btell\s+me\s+(?:about\s+)?(?:your\s+)?services?\b",
-                normalized,
-            )
-            or re.search(r"\bservices?\b.*\b(?:offer|available)\b", normalized)
+            # Broad enough to catch "tell me about your services", "tell
+            # me the services", and "can you tell all the available
+            # services" alike - any mention of "tell" alongside "service(s)".
+            or re.search(r"\btell\b.*\bservices?\b", normalized)
+            or re.search(r"\bservices?\b.*\b(?:offer|offered|available)\b", normalized)
+            or re.search(r"\b(?:offer|offered|available)\b.*\bservices?\b", normalized)
             or re.search(r"\bwhat\s+can\s+i\s+book\b", normalized)
         )
 
@@ -108,6 +145,24 @@ class BookingConversationService:
     def _is_simple_affirmative(message: str) -> bool:
         normalized = " ".join(message.casefold().strip(" .!?").split())
         return normalized in {"yes", "yeah", "yep", "sure", "okay", "ok", "oki"}
+
+    @staticmethod
+    def _is_new_booking_restart_intent(message: str) -> bool:
+        """True when the customer explicitly asks to start ANOTHER/a NEW
+        booking, as opposed to continuing the current one. This matters
+        specifically while a flow is still `active` after a REJECT at
+        confirmation - reject_booking() intentionally keeps
+        service/date/time so the customer can revise one detail of the
+        SAME attempt, but "book another appointment" is an unambiguous
+        signal that any of that leftover state must not carry into what
+        the customer means as a genuinely fresh booking."""
+
+        normalized = " ".join(message.casefold().strip(" .!?").split())
+        return bool(
+            re.search(r"\b(another|a new|different|second)\b.*\bappointment\b", normalized)
+            or re.search(r"\bbook\b.*\b(another|a new|different)\b", normalized)
+            or re.search(r"\bstart\b.*\bnew\b.*\bbooking\b", normalized)
+        )
 
     @staticmethod
     def _is_abandon_intent(message: str) -> bool:
@@ -503,6 +558,46 @@ class BookingConversationService:
             ),
         )
 
+    def _resolve_phone_correction(
+        self, user_message: str, state: BookingFlowState
+    ) -> tuple[str, bool] | None:
+        """Return (raw_corrected_value, is_relative) for an explicit phone
+        correction to the already-collected customer_phone, or None when the
+        message does not express one.
+
+        Relative corrections ("change the last digit to 8") are resolved
+        against the current candidate phone. Explicit corrections ("actually
+        use 0779876543", "no, that's wrong, my number is 0712345678") are
+        recognized by edit-intent language plus an embedded phone number, so
+        an unrelated message mentioning a phone-like number is not
+        misinterpreted as a correction.
+        """
+
+        relative = apply_relative_phone_digit_correction(
+            user_message, state.customer_phone
+        )
+        if relative is not None:
+            return relative, True
+        if not _PHONE_EDIT_INTENT_PATTERN.search(user_message):
+            return None
+        match = _PHONE_PATTERN.search(user_message)
+        if match is None:
+            return None
+        return match.group(0), False
+
+    @staticmethod
+    def _is_ambiguous_phone_correction_attempt(user_message: str) -> bool:
+        """True when the message looks like an attempted phone edit (mentions
+        digit(s)/number plus edit-intent language) that could not be resolved
+        as a concrete correction - used to ask one concise clarifying
+        question instead of letting the message fall through to an unrelated
+        branch or a repeated static response.
+        """
+
+        if not _PHONE_EDIT_INTENT_PATTERN.search(user_message):
+            return False
+        return bool(re.search(r"\bdigits?\b|\bnumber\b", user_message, flags=re.IGNORECASE))
+
     @staticmethod
     def _customer_name(message: str) -> str:
         if re.search(
@@ -528,6 +623,21 @@ class BookingConversationService:
             normalized,
             flags=re.IGNORECASE,
         )
+        # A garbled STT transcript ("The name shall have been respected by
+        # that.") reads as a full sentence, not a name - real customer
+        # names are essentially never this long. A generous word cap
+        # catches obvious sentence-shaped garbage without any risk to
+        # legitimate multi-part names.
+        if len(normalized.split()) > 6:
+            raise CustomerInputError("Customer name looks like a sentence, not a name.")
+        # Real speech is full of conversational filler/acknowledgement
+        # tokens ("And", "Um", "Okay") that VAD/STT can hand over as their
+        # own short utterance while the customer is still thinking - these
+        # must never be accepted as the name itself. Only reject when the
+        # ENTIRE candidate is one of these tokens (never a substring match),
+        # so a genuine short name like "Annie" is completely unaffected.
+        if normalized.casefold().strip(" .!?") in _NAME_FILLER_TOKENS:
+            raise CustomerInputError("Customer name looks like conversational filler, not a name.")
         parsed = parse_customer_name_field(
             normalized.rstrip(".!"),
             normalize_customer_name,
@@ -1125,10 +1235,31 @@ class BookingConversationService:
                 "Okay. I stopped this booking. No appointment was created.",
                 BookingFlowState.new_conversation(),
             )
+        if (
+            state.active
+            and state.proposal is None
+            and self._is_new_booking_restart_intent(user_message)
+        ):
+            # Real human evidence: after rejecting a proposal, "I want to
+            # book another appointment" was treated as a continuation of
+            # the rejected attempt - stale service/date/time silently
+            # survived and swallowed the customer's actual new answers,
+            # eventually producing a slot-selection prompt with no options
+            # ever shown for THIS booking. Route through the exact same
+            # cold-start path a truly fresh conversation would take.
+            state = BookingFlowState.new_conversation()
         unsupported = self._unsupported_lifecycle_response(user_message)
         if unsupported is not None and not state.active:
             return BookingConversationResult(unsupported, state)
         if not state.active:
+            # A retrospective question ("What appointment did I just book?")
+            # contains booking-verb/appointment vocabulary that would
+            # otherwise misfire the intent checks below and restart a new
+            # booking flow. Defer to the receptionist model instead, which
+            # has the actual conversation history (including the
+            # confirmation reply) to answer from.
+            if _RETROSPECTIVE_BOOKING_QUESTION_PATTERN.search(user_message):
+                return None
             if parse_confirmation_decision(user_message) == "CONFIRM":
                 return BookingConversationResult(
                     "There is no booking awaiting confirmation, so no appointment was created.",
@@ -1180,6 +1311,19 @@ class BookingConversationService:
                 and facts.service_id is None
             ):
                 return None
+            # Reactivating from a genuinely inactive flow (state.active was
+            # False) means there is no in-progress booking to continue -
+            # any leftover service/date/time/displayed-options on `state`
+            # belong to a PREVIOUS, already-concluded attempt (rejected,
+            # completed, or abandoned) and must never leak into what the
+            # customer experiences as a brand new booking. Start from a
+            # genuinely blank flow here; the turn-fact merge above/below
+            # still applies whatever THIS message specifies on top of it.
+            # (The discovery-continuation branch above already assigned its
+            # own, intentionally-reused `state` and must not be reset here.)
+            if not continued_from_displayed_options:
+                state = BookingFlowState(active=True)
+
             # If no deterministic facts were found, ask for the service and
             # activate the booking flow so subsequent turns are collected.
             if (
@@ -1189,16 +1333,11 @@ class BookingConversationService:
                 and facts.time_preference is None
             ):
                 if "booking" in user_message.casefold():
-                    return self._display_service_catalog(
-                        catalog,
-                        state.model_copy(update={"active": True}, deep=True),
-                    )
+                    return self._display_service_catalog(catalog, state)
                 return BookingConversationResult(
                     "Which service would you like to book?",
-                    state.model_copy(update={"active": True}, deep=True),
+                    state,
                 )
-            # apply active state and continue processing with extracted facts
-            state = state.model_copy(update={"active": True}, deep=True)
 
         catalog = CatalogService(
             session,
@@ -1298,6 +1437,59 @@ class BookingConversationService:
                 staff_name=staff_name,
             )
             return self._display_availability(session, updated)
+
+        if state.customer_phone is not None:
+            phone_correction = self._resolve_phone_correction(user_message, state)
+            if phone_correction is not None:
+                corrected_raw, is_relative = phone_correction
+                try:
+                    corrected_phone = self._validate_and_normalize_phone(
+                        corrected_raw, state
+                    )
+                except (CustomerInputError, ValueError):
+                    settings = __import__(
+                        "app.core.config", fromlist=["get_settings"]
+                    ).get_settings()
+                    example = "0771234567 or +94771234567"
+                    return BookingConversationResult(
+                        f"That corrected phone number doesn't look valid. Please "
+                        f"provide a valid phone number, for example {example}.",
+                        state,
+                    )
+                updated = state.model_copy(
+                    update={
+                        "customer_phone": corrected_phone,
+                        "identity_name_conflict": False,
+                        "existing_customer_name": None,
+                        "proposal": None,
+                        "confirmation_state": None,
+                    },
+                    deep=True,
+                )
+                if updated.customer_name is not None:
+                    return self._create_proposal(session, thread_id, updated)
+                return BookingConversationResult(
+                    "What name should I use for this appointment?",
+                    updated,
+                )
+            if (
+                self._is_ambiguous_phone_correction_attempt(user_message)
+                and not state.identity_name_conflict
+            ):
+                # No full number was embedded in this message (e.g. "I'd
+                # like to change the phone number"). Route back into the
+                # same fragment-accumulating collection path used for the
+                # initial phone capture below, rather than requiring the
+                # correction in one breath - clearing the old candidate and
+                # any stale accumulator so the new number starts clean and
+                # its prefix is never lost across turns.
+                return BookingConversationResult(
+                    "Sure - please tell me the new phone number, digit by digit is fine.",
+                    state.model_copy(
+                        update={"customer_phone": None, "pending_phone_digits": ""},
+                        deep=True,
+                    ),
+                )
 
         # Conservative turn-level extractor: try to find service/date/time
         # in the current message and merge valid facts into state before
@@ -1476,6 +1668,41 @@ class BookingConversationService:
                 state.on_time_preference_change("any"),
             )
 
+        if (
+            (state.time_preference is None or not state.displayed_options)
+            and state.selected_slot is None
+            and re.search(r"\b(?:earliest|next\s+available|first\s+available)\b", user_message, flags=re.IGNORECASE)
+        ):
+            # "Book the earliest slot" while still being asked for a time
+            # period is a common, unambiguous shortcut: it means "any time
+            # of day, and just pick the first available option" - reuse the
+            # existing availability lookup and slot-ordinal resolver rather
+            # than adding new booking logic.
+            availability = self._display_availability(
+                session, state.on_time_preference_change("any")
+            )
+            if availability.booking_flow.displayed_options:
+                try:
+                    option = resolve_displayed_slot_option(
+                        "first", availability.booking_flow.displayed_options
+                    )
+                except SlotSelectionError:
+                    return availability
+                selected = SelectedSlot.from_displayed_option(option)
+                updated = availability.booking_flow.model_copy(
+                    update={
+                        "selected_slot": selected,
+                        "staff_id": selected.staff_id,
+                        "staff_name": selected.staff_name,
+                    },
+                    deep=True,
+                )
+                return BookingConversationResult(
+                    "What name should I use for this appointment?",
+                    updated,
+                )
+            return availability
+
         if state.time_preference is None or not state.displayed_options:
             time_preference = self._parse_time_preference(user_message)
             if time_preference is None:
@@ -1637,12 +1864,32 @@ class BookingConversationService:
             phone_match = _PHONE_PATTERN.search(user_message)
             if phone_match is not None:
                 phone_input = phone_match.group(0)
-            try:
-                customer_phone = parse_phone_field(
-                    phone_input,
-                    lambda raw: self._validate_and_normalize_phone(raw, state),
-                )
-            except (CustomerInputError, ValueError):
+            # A human speaking a phone number naturally often pauses partway
+            # through ("zero seven seven" ... "one two three four five six
+            # seven"), and each pause is its own VAD utterance. This shared
+            # helper accumulates recognizable digit fragments across turns
+            # rather than rejecting each incomplete piece - see
+            # accumulate_phone_digits() for the exact contract, shared with
+            # cancellation/rescheduling so all three workflows behave
+            # identically instead of duplicating this parsing.
+            customer_phone, updated_pending_digits = accumulate_phone_digits(
+                phone_input,
+                pending_digits=state.pending_phone_digits,
+                parse=lambda raw: parse_phone_field(
+                    raw, lambda normalized: self._validate_and_normalize_phone(normalized, state)
+                ),
+            )
+            if customer_phone is None:
+                if updated_pending_digits != state.pending_phone_digits:
+                    digits_so_far = len(updated_pending_digits)
+                    return BookingConversationResult(
+                        f"Got it, I have {digits_so_far} digits so far. Please "
+                        "continue with the rest of your phone number.",
+                        state.model_copy(
+                            update={"pending_phone_digits": updated_pending_digits},
+                            deep=True,
+                        ),
+                    )
                 out_of_scope = self._out_of_scope_interruption_response(
                     user_message,
                     state,
@@ -1650,17 +1897,13 @@ class BookingConversationService:
                 if out_of_scope is not None:
                     return BookingConversationResult(out_of_scope, state)
                 # Friendly user-facing message without leaking internals.
-                settings = __import__("app.core.config", fromlist=["get_settings"]).get_settings()
-                if settings.demo_phone_region == "LK" and settings.demo_organisation_slug == self._organisation_slug:
-                    example = "0771234567 or +94771234567"
-                else:
-                    example = "0771234567 or +94771234567"
+                example = "0771234567 or +94771234567"
                 return BookingConversationResult(
                     f"That phone number doesn't look valid. Please enter a valid phone number, for example {example}.",
                     state,
                 )
             updated = state.model_copy(
-                update={"customer_phone": customer_phone},
+                update={"customer_phone": customer_phone, "pending_phone_digits": ""},
                 deep=True,
             )
             return self._create_proposal(session, thread_id, updated)

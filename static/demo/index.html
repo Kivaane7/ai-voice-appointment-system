@@ -19,24 +19,25 @@
       <h1 class="brand-title">Techorin AI</h1>
       <p class="brand-subtitle">AI Appointment Receptionist</p>
 
-      <!-- CENTERED CHAT / VOICE MODE SELECTOR -->
+      <!-- CENTERED VOICE / CHAT MODE SELECTOR — Voice first & default:
+           the experience starts with the voice receptionist. -->
       <div class="mode-tabs" role="tablist" aria-label="Interaction Mode">
         <button
-          id="tab-chat"
+          id="tab-voice"
           class="mode-tab active"
           role="tab"
           aria-selected="true"
-          aria-controls="view-chat"
-          type="button"
-        >Chat</button>
-        <button
-          id="tab-voice"
-          class="mode-tab"
-          role="tab"
-          aria-selected="false"
           aria-controls="view-voice"
           type="button"
         >Voice</button>
+        <button
+          id="tab-chat"
+          class="mode-tab"
+          role="tab"
+          aria-selected="false"
+          aria-controls="view-chat"
+          type="button"
+        >Chat</button>
       </div>
     </header>
 
@@ -46,13 +47,16 @@
       <!-- ============================================================
            CHAT VIEW (TARGET SCREENSHOT 1)
       ============================================================ -->
-      <div id="view-chat" class="mode-view active-view" role="tabpanel" aria-labelledby="tab-chat">
+      <div id="view-chat" class="mode-view" role="tabpanel" aria-labelledby="tab-chat" hidden>
         <div class="assistant-card">
 
           <!-- CARD TOP HEADER -->
           <div class="card-header">
             <div class="header-brand-info">
-              <div class="avatar-orb" aria-hidden="true"></div>
+              <!-- Empty slot: the real #voice-orb element is physically moved
+                   in here (FLIP transition) when switching from Voice, so
+                   Chat's identity orb IS the same living object, not a copy. -->
+              <div id="chat-orb-slot" class="chat-orb-slot" aria-hidden="true"></div>
               <div class="header-titles">
                 <h2 class="card-title">AI Appointment Receptionist</h2>
                 <div id="status-indicator" class="status-pill status-ready" role="status" aria-live="polite">
@@ -153,7 +157,7 @@
       <!-- ============================================================
            VOICE VIEW (TARGET SCREENSHOT 2)
       ============================================================ -->
-      <div id="view-voice" class="mode-view" role="tabpanel" aria-labelledby="tab-voice" hidden>
+      <div id="view-voice" class="mode-view active-view" role="tabpanel" aria-labelledby="tab-voice">
         <div class="voice-container">
 
           <!-- FLOATING SPEECH BUBBLE GREETING -->
@@ -161,10 +165,21 @@
             Hello! I'm your AI Appointment Receptionist. I can help you book, reschedule or cancel appointments, check services and availability, or view your appointments. How can I help you today?
           </div>
 
-          <!-- CENTERED 3D PURPLE ORB -->
-          <div class="orb-wrap" aria-hidden="true">
+          <!-- CENTERED FLUID ORB — living color fields inside a stable
+               circular silhouette, not a glossy sphere. This same node
+               physically relocates into #chat-orb-slot when switching to
+               Chat (see animateSharedOrbTransition in app.js). -->
+          <div id="voice-orb-wrap" class="orb-wrap" aria-hidden="true">
             <div id="voice-orb" class="voice-orb state-idle">
-              <div class="orb-core"></div>
+              <div class="orb-aura"></div>
+              <div class="orb-core">
+                <div class="orb-fluid-layer orb-blob-1"></div>
+                <div class="orb-fluid-layer orb-blob-2"></div>
+                <div class="orb-fluid-layer orb-blob-3"></div>
+                <div class="orb-fluid-layer orb-blob-4"></div>
+                <div class="orb-fluid-layer orb-haze"></div>
+                <div class="orb-grain"></div>
+              </div>
               <div class="orb-shadow"></div>
             </div>
           </div>
@@ -225,9 +240,13 @@
             </div>
           </div>
 
+          <!-- "Return to Chat" was removed here: the top Voice | Chat
+               segmented control is now the single mode-navigation
+               mechanism, so a duplicate control would be redundant.
+               "Use Web Voice" stays — it switches the Web/Phone
+               sub-channel within Voice, a different axis. -->
           <div id="panel-phone-call" class="voice-panel phone-future-panel" hidden>
             <button type="button" id="btn-phone-use-web" class="btn">Use Web Voice</button>
-            <button type="button" id="btn-phone-use-chat" class="btn">Return to Chat</button>
           </div>
 
           <!-- VOICE TRANSCRIPT INPUT BAR -->

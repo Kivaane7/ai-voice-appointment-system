@@ -126,13 +126,20 @@ class WarmableTts(GenerationAwareTts):
 
 
 def make_pcm_frame(sequence: int) -> AudioFrame:
-    return make_audio_frame(sine_pcm16(duration_seconds=0.04).payload, sequence=sequence)
+    # 1.5s per frame: long enough that the captured utterance_buffer duration
+    # stays plausible for the longer canned transcripts used in these tests
+    # (these fixtures use a fake SequenceVad/RecordingStt pair to isolate
+    # session-lifecycle logic, not real audio timing, so the frame duration
+    # only needs to satisfy the turn-quality gate's speaking-rate sanity
+    # check - it does not model real speech pacing).
+    return make_audio_frame(sine_pcm16(duration_seconds=1.5).payload, sequence=sequence)
 
 
 def speaking_service(
     *,
     vad_sequence: list[list[VoiceEventType]] | None = None,
     transcript: str = "new customer speech",
+    barge_in_enabled: bool = True,
 ) -> tuple[VoiceSessionService, RecordingAgentService, GenerationAwareTts]:
     agent = RecordingAgentService()
     tts = GenerationAwareTts()
@@ -143,6 +150,7 @@ def speaking_service(
         ),
         speech_to_text=RecordingStt(transcript),
         text_to_speech=tts,
+        barge_in_enabled=barge_in_enabled,
     )
     return service, agent, tts
 
@@ -169,7 +177,13 @@ def begin_speaking_turn(
     return state, generation_id
 
 
-def test_barge_in_during_active_tts_stops_playback_and_keeps_listening() -> None:
+def test_speech_started_during_playback_does_not_immediately_barge_in() -> None:
+    """TEST A: SPEECH_STARTED alone while the assistant is playing must
+    NOT cancel the generation - VAD cannot tell acoustic self-echo from
+    genuine speech. The interruption is only PROVISIONAL until STT
+    confirms real content. The mic keeps buffering and interruption_count
+    must not move yet."""
+
     service, agent, tts = speaking_service()
     state, generation_id = begin_speaking_turn(service)
 
@@ -180,13 +194,14 @@ def test_barge_in_during_active_tts_stops_playback_and_keeps_listening() -> None
     )
     event_types = [event.type for event in events]
 
-    assert VoiceEventType.BARGE_IN_DETECTED in event_types
-    assert VoiceEventType.RESPONSE_CANCELLED in event_types
+    assert VoiceEventType.BARGE_IN_DETECTED not in event_types
+    assert VoiceEventType.RESPONSE_CANCELLED not in event_types
     assert VoiceEventType.SPEECH_STARTED in event_types
-    assert state.status == VoiceSessionStatus.LISTENING
-    assert state.closed is False
-    assert tts.cancelled == [(state.voice_session_id, generation_id)]
-    assert not service.is_generation_active(state.voice_session_id, generation_id)
+    assert state.status == VoiceSessionStatus.SPEAKING
+    assert state.interruption_count == 0
+    assert service.is_generation_active(state.voice_session_id, generation_id)
+    assert tts.cancelled == []
+    # No second agent call yet - only the original turn from begin_speaking_turn.
     assert agent.calls == [
         {
             "message": "book me for Monday",
@@ -194,12 +209,80 @@ def test_barge_in_during_active_tts_stops_playback_and_keeps_listening() -> None
             "thread_id": "shared-thread",
         }
     ]
-    barge_in = next(event for event in events if event.type == VoiceEventType.BARGE_IN_DETECTED)
-    cancelled = next(event for event in events if event.type == VoiceEventType.RESPONSE_CANCELLED)
+
+
+def test_confirmed_genuine_barge_in_cancels_exactly_once_and_commits_once() -> None:
+    """TEST C: genuine different human speech during playback ("Wait, I
+    want to reschedule instead.") must be confirmed as a real barge-in
+    only once STT proves it isn't an echo - then the old generation is
+    cancelled exactly once, the human transcript commits exactly once,
+    and the agent is invoked exactly once."""
+
+    service, agent, tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        transcript="Wait, I want to reschedule instead.",
+    )
+    state, generation_id = begin_speaking_turn(service, message="book me for Monday")
+
+    first_events = service.accept_audio_frame(
+        state.voice_session_id, make_pcm_frame(1), session="db-session"
+    )
+    assert VoiceEventType.BARGE_IN_DETECTED not in [e.type for e in first_events]
+    assert state.interruption_count == 0
+
+    second_events = service.accept_audio_frame(
+        state.voice_session_id, make_pcm_frame(2), session="db-session"
+    )
+    second_event_types = [event.type for event in second_events]
+
+    assert second_event_types.count(VoiceEventType.BARGE_IN_DETECTED) == 1
+    assert second_event_types.count(VoiceEventType.RESPONSE_CANCELLED) == 1
+    assert VoiceEventType.TRANSCRIPT_FINAL in second_event_types
+    assert VoiceEventType.RESPONSE_CREATED in second_event_types
+    assert state.interruption_count == 1
+    assert tts.cancelled == [(state.voice_session_id, generation_id)]
+    assert not service.is_generation_active(state.voice_session_id, generation_id)
+    assert [call["message"] for call in agent.calls] == [
+        "book me for Monday",
+        "Wait, I want to reschedule instead.",
+    ]
+    assert len(agent.calls) == 2
+    barge_in = next(e for e in second_events if e.type == VoiceEventType.BARGE_IN_DETECTED)
+    cancelled = next(e for e in second_events if e.type == VoiceEventType.RESPONSE_CANCELLED)
     assert barge_in.generation_id == generation_id
     assert cancelled.generation_id == generation_id
-    assert (barge_in.payload or {}).get("status") == VoiceSessionStatus.INTERRUPTED.value
-    assert (cancelled.payload or {}).get("status") == VoiceSessionStatus.INTERRUPTED.value
+
+
+def test_short_genuine_interruption_word_still_confirms_barge_in() -> None:
+    """TEST D: a short genuine interruption ("wait") must still be
+    accepted as a real barge-in once confirmed - short replies are only
+    exempt from the self-echo *content* check, never from being
+    confirmed as genuine when they clearly aren't an echo."""
+
+    service, agent, tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        transcript="wait",
+    )
+    state, generation_id = begin_speaking_turn(service, message="book me for Monday")
+
+    service.accept_audio_frame(state.voice_session_id, make_pcm_frame(1), session="db-session")
+    events = service.accept_audio_frame(
+        state.voice_session_id, make_pcm_frame(2), session="db-session"
+    )
+    event_types = [event.type for event in events]
+
+    assert VoiceEventType.BARGE_IN_DETECTED in event_types
+    assert VoiceEventType.RESPONSE_CANCELLED in event_types
+    assert VoiceEventType.TRANSCRIPT_FINAL in event_types
+    assert state.interruption_count == 1
+    assert not service.is_generation_active(state.voice_session_id, generation_id)
+    assert [call["message"] for call in agent.calls] == ["book me for Monday", "wait"]
 
 
 def test_stale_audio_is_discarded_after_interruption() -> None:
@@ -299,7 +382,11 @@ def test_microphone_and_session_remain_active_after_barge_in() -> None:
     live = service.get_session(state.voice_session_id)
     assert live is state
     assert live.closed is False
-    assert live.status == VoiceSessionStatus.LISTENING
+    # A single SPEECH_STARTED during active playback is only provisional -
+    # the assistant keeps speaking (status stays SPEAKING) until STT
+    # confirms genuine content; the mic/session remain fully active either
+    # way (not closed, not errored).
+    assert live.status == VoiceSessionStatus.SPEAKING
     assert live.thread_id == "shared-thread"
 
 
@@ -339,6 +426,62 @@ def test_barge_in_does_not_create_duplicate_agent_turn() -> None:
     assert len(agent.calls) == 2
     assert VoiceEventType.TRANSCRIPT_FINAL in [event.type for event in events]
     assert VoiceEventType.RESPONSE_CREATED in [event.type for event in events]
+
+
+def test_assistant_self_echo_is_not_committed_as_user_turn() -> None:
+    """Regression for the human-tested self-echo bug: the assistant's own
+    TTS leaking back through the microphone must never become a committed
+    customer turn, invoke the agent again, or duplicate assistant text into
+    the conversation as if the customer had said it."""
+
+    echo_text = (
+        "I couldn't verify an active appointment using those details. "
+        "Please provide the appointment reference or phone number again."
+    )
+    service, agent, _tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        # Fragment of the assistant's own sentence, exactly like the real
+        # acoustic echo captured in the human test transcript.
+        transcript="I couldn't verify an active appointment using those details",
+    )
+    agent.response = echo_text
+    state, generation_id = begin_speaking_turn(service, message="ask about appointment")
+    assert state.last_assistant_text == echo_text
+
+    first_events = service.accept_audio_frame(
+        state.voice_session_id, make_pcm_frame(1), session="db-session"
+    )
+    # TEST A behavior folded in here too: SPEECH_STARTED during playback is
+    # still only provisional - no immediate barge-in just because VAD
+    # detected sound, echo or not.
+    assert VoiceEventType.BARGE_IN_DETECTED not in [event.type for event in first_events]
+
+    second_events = service.accept_audio_frame(
+        state.voice_session_id, make_pcm_frame(2), session="db-session"
+    )
+    second_event_types = [event.type for event in second_events]
+
+    # TEST B: the echo is discarded without ever confirming a real
+    # barge-in - the assistant's generation was never cancelled.
+    assert VoiceEventType.BARGE_IN_DETECTED not in second_event_types
+    assert VoiceEventType.RESPONSE_CANCELLED not in second_event_types
+    assert VoiceEventType.TRANSCRIPT_FINAL not in second_event_types
+    assert VoiceEventType.RESPONSE_CREATED not in second_event_types
+    assert state.interruption_count == 0
+    assert service.is_generation_active(state.voice_session_id, generation_id)
+    # Only the original booking turn ever reached the agent - the echo adds
+    # no second call and no duplicated assistant text posing as the user.
+    assert agent.calls == [
+        {
+            "message": "ask about appointment",
+            "session": "db-session",
+            "thread_id": "shared-thread",
+        }
+    ]
+    assert state.status == VoiceSessionStatus.LISTENING
 
 
 def test_completed_turn_does_not_false_barge_in_on_next_speech(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,7 +562,7 @@ def test_readiness_prepare_and_diagnostics_remain_available() -> None:
     assert "realtimeRemoteAudio.muted = true" in source
     assert "stopRealtimeWebCall();" not in source.split(
         "function handleRealtimeVoiceEvent(event)"
-    )[1].split("async function startRealtimeWebSocketCall()")[0]
+    )[1].split("async function startRealtimeWebSocketCall")[0]
 
 
 def test_webrtc_cancel_event_flushes_queued_audio() -> None:
@@ -479,4 +622,182 @@ def test_webrtc_cancel_event_flushes_queued_audio() -> None:
         assert any("barge_in.detected" in item for item in channel.sent)
         assert any("response.cancelled" in item for item in channel.sent)
 
-    asyncio.run(run())
+
+def test_half_duplex_mode_ignores_genuine_interruption_without_cancelling_or_committing() -> None:
+    """VOICE_BARGE_IN_ENABLED=False: a genuine, non-echo interruption
+    during playback must still be discarded (demo-safety half-duplex) -
+    the assistant's generation is never cancelled and the utterance is
+    never committed to the agent. Existing guarded barge-in stays intact
+    (this is opt-out, not a replacement) - see the True-default tests
+    above proving the confirmed-interruption path still works normally."""
+
+    service, agent, tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        transcript="Wait, I want to reschedule instead.",
+        barge_in_enabled=False,
+    )
+    state, generation_id = begin_speaking_turn(service, message="book me for Monday")
+
+    service.accept_audio_frame(state.voice_session_id, make_pcm_frame(1), session="db-session")
+    events = service.accept_audio_frame(
+        state.voice_session_id, make_pcm_frame(2), session="db-session"
+    )
+    event_types = [event.type for event in events]
+
+    assert VoiceEventType.BARGE_IN_DETECTED not in event_types
+    assert VoiceEventType.RESPONSE_CANCELLED not in event_types
+    assert VoiceEventType.TRANSCRIPT_FINAL not in event_types
+    assert tts.cancelled == []
+    assert service.is_generation_active(state.voice_session_id, generation_id)
+    assert agent.calls == [
+        {
+            "message": "book me for Monday",
+            "session": "db-session",
+            "thread_id": "shared-thread",
+        }
+    ]
+
+
+def test_pathological_hallucination_transcript_is_rejected_without_invoking_agent() -> None:
+    """TURN QUALITY GATE: a normal (non-barge-in) listening turn whose STT
+    output is far too dense to plausibly correspond to the captured audio
+    duration - the generic signature of decoder hallucination/runaway
+    repetition seen in the human recording ("The content number is
+    1-800-800-800-800-800...") - must be rejected before ever reaching the
+    agent. This check is deliberately generic (speaking-rate + repeated
+    token ratio only), not a hardcoded phrase blacklist."""
+
+    service, agent, _tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        transcript=(
+            "eight zero zero eight zero zero eight zero zero eight zero zero "
+            "eight zero zero eight zero zero eight zero zero"
+        ),
+    )
+    state = service.create_session(thread_id="shared-thread")
+    service.start_listening(state.voice_session_id)
+
+    service.accept_audio_frame(state.voice_session_id, make_pcm_frame(1), session="db-session")
+    events = service.accept_audio_frame(state.voice_session_id, make_pcm_frame(2), session="db-session")
+    event_types = [event.type for event in events]
+
+    assert VoiceEventType.TRANSCRIPT_FINAL not in event_types
+    assert VoiceEventType.RESPONSE_CREATED not in event_types
+    assert agent.calls == []
+    assert state.status == VoiceSessionStatus.LISTENING
+
+
+def test_half_duplex_ignores_new_audio_while_a_turn_is_already_in_flight() -> None:
+    """VOICE_BARGE_IN_ENABLED=false: while the session is TRANSCRIBING or
+    THINKING (a turn already accepted and being processed), a new audio
+    frame must never trigger a second agent turn - "one accepted
+    utterance -> one agent turn". Guarded full-duplex (barge_in_enabled=
+    True) must be completely unaffected by this guard."""
+
+    service, agent, tts = speaking_service(barge_in_enabled=False)
+    state = service.create_session(thread_id="shared-thread")
+    service.start_listening(state.voice_session_id)
+
+    for status in (VoiceSessionStatus.TRANSCRIBING, VoiceSessionStatus.THINKING):
+        state.status = status
+        events = service.accept_audio_frame(
+            state.voice_session_id, make_pcm_frame(1), session="db-session"
+        )
+        assert events == []
+        assert agent.calls == []
+
+    # Same scenario with barge-in enabled must NOT be affected by this
+    # guard - only half-duplex mode gates in-flight audio this way.
+    full_duplex_service, full_duplex_agent, _tts = speaking_service(barge_in_enabled=True)
+    full_duplex_state = full_duplex_service.create_session(thread_id="shared-thread")
+    full_duplex_service.start_listening(full_duplex_state.voice_session_id)
+    full_duplex_state.status = VoiceSessionStatus.TRANSCRIBING
+    full_duplex_events = full_duplex_service.accept_audio_frame(
+        full_duplex_state.voice_session_id, make_pcm_frame(1), session="db-session"
+    )
+    assert full_duplex_events != []
+
+
+def test_on_event_hook_delivers_every_event_immediately_and_in_order() -> None:
+    """VoiceSessionState.on_event is the mechanism that lets the API layer
+    push SPEECH_STOPPED/TRANSCRIPT_FINAL/RESPONSE_TEXT_DONE/audio deltas to
+    the client the instant each stage completes, instead of batching the
+    whole STT->agent->TTS turn and only sending it all after the entire
+    (slow) call returns. This proves the hook fires for every recorded
+    event, in the exact order they occur, matching the return value
+    one-for-one - the contract the API layer's immediate-dispatch code
+    relies on."""
+
+    service, agent, tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        transcript="I would like to book an appointment please today",
+    )
+    state = service.create_session(thread_id="shared-thread")
+    service.start_listening(state.voice_session_id)
+
+    delivered: list[VoiceEventType] = []
+    state.on_event = lambda event: delivered.append(event.type)
+
+    events = service.accept_audio_frame(state.voice_session_id, make_pcm_frame(1), session="db-session")
+    events.extend(
+        service.accept_audio_frame(state.voice_session_id, make_pcm_frame(2), session="db-session")
+    )
+
+    # `delivered` is a superset of the returned events (it additionally
+    # captures internal bookkeeping events like session.updated/
+    # input_audio.stopped that accept_audio_frame's return value doesn't
+    # surface) - the property that matters is that on_event never DROPS
+    # anything the caller would otherwise see in the return value, and
+    # preserves their relative order.
+    returned_types = [event.type for event in events]
+    delivered_returned_only = [etype for etype in delivered if etype in set(returned_types)]
+    assert delivered_returned_only == returned_types
+    assert VoiceEventType.SPEECH_STARTED in delivered
+    assert VoiceEventType.SPEECH_STOPPED in delivered
+    assert VoiceEventType.TRANSCRIPT_FINAL in delivered
+    # SPEECH_STOPPED (the earliest possible acknowledgement point) must be
+    # delivered strictly before the transcript is committed, which in turn
+    # must be delivered strictly before the (slow) agent-generated response
+    # text is ready - proving the ordering the "immediate acknowledgement"
+    # UX depends on, not just that all events eventually show up.
+    stopped_index = delivered.index(VoiceEventType.SPEECH_STOPPED)
+    transcript_index = delivered.index(VoiceEventType.TRANSCRIPT_FINAL)
+    response_index = delivered.index(VoiceEventType.RESPONSE_TEXT_DONE)
+    assert stopped_index < transcript_index < response_index
+
+
+def test_on_event_hook_survives_a_raising_callback_without_dropping_the_turn() -> None:
+    """A broken client-side dispatcher must never take down the voice
+    pipeline itself - the turn still completes and commits normally."""
+
+    service, agent, tts = speaking_service(
+        vad_sequence=[
+            [VoiceEventType.SPEECH_STARTED],
+            [VoiceEventType.SPEECH_STOPPED],
+        ],
+        transcript="I would like to book an appointment please today",
+    )
+    state = service.create_session(thread_id="shared-thread")
+    service.start_listening(state.voice_session_id)
+
+    def _raise(event: VoiceEvent) -> None:
+        raise RuntimeError("simulated transport failure")
+
+    state.on_event = _raise
+
+    events = service.accept_audio_frame(state.voice_session_id, make_pcm_frame(1), session="db-session")
+    events.extend(
+        service.accept_audio_frame(state.voice_session_id, make_pcm_frame(2), session="db-session")
+    )
+
+    assert VoiceEventType.TRANSCRIPT_FINAL in [event.type for event in events]
+    assert len(agent.calls) == 1

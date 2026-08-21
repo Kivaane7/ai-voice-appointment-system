@@ -264,6 +264,26 @@ def _seed_test_org(session, *, slug: str = "techorin-demo", id_: int = 1) -> Org
     return organisation
 
 
+def test_integration_status_reflects_active_model_profile_not_default() -> None:
+    """Control's 'Active model' display must track the resolved AI_MODEL_PROFILE,
+    not the vestigial static gemini_model config field, so switching profiles for
+    manual comparison is visible in the UI."""
+
+    default_status = ConversationOutcomeService.get_integration_statuses(
+        Settings(google_api_key="test-key", _env_file=None)
+    )
+    ai_provider = next(item for item in default_status if item.name == "AI Provider")
+    assert "gemini-3.5-flash-lite" in ai_provider.details
+
+    switched_status = ConversationOutcomeService.get_integration_statuses(
+        Settings(google_api_key="test-key", ai_model_profile="model_4", _env_file=None)
+    )
+    ai_provider_switched = next(
+        item for item in switched_status if item.name == "AI Provider"
+    )
+    assert "gemini-3.7-flash" in ai_provider_switched.details
+
+
 def test_mask_phone_number_and_pii_helpers() -> None:
     assert mask_phone_number("+94770000003") == "********0003"
     assert mask_phone_number("0771234567") == "******4567"

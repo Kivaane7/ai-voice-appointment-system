@@ -49,6 +49,58 @@ _MONTHS = {
 }
 
 
+_ORDINAL_ONES = {
+    "first": 1,
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+}
+_ORDINAL_TEENS = {
+    "tenth": 10,
+    "eleventh": 11,
+    "twelfth": 12,
+    "thirteenth": 13,
+    "fourteenth": 14,
+    "fifteenth": 15,
+    "sixteenth": 16,
+    "seventeenth": 17,
+    "eighteenth": 18,
+    "nineteenth": 19,
+}
+_ORDINAL_TENS_WHOLE = {"twentieth": 20, "thirtieth": 30}
+_CARDINAL_TENS = {"twenty": 20, "thirty": 30}
+_ALL_ORDINAL_WORDS = {**_ORDINAL_ONES, **_ORDINAL_TEENS, **_ORDINAL_TENS_WHOLE}
+_ORDINAL_WORD_PATTERN = re.compile(
+    r"\b(" + "|".join(sorted(_ALL_ORDINAL_WORDS, key=len, reverse=True)) + r")\b"
+)
+_COMPOUND_ORDINAL_PATTERN = re.compile(
+    r"\b(twenty|thirty)[\s-]+(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)\b"
+)
+
+
+def _spell_out_ordinal_days_as_digits(normalized: str) -> str:
+    """Convert spelled-out day-of-month ordinals ("twenty-fourth", "twenty
+    fourth") to plain digits ("24") so the existing digit-based date regexes
+    can recognise them - handles STT output for spoken dates like "the
+    twenty-fourth of August", which real-model transcription renders as
+    words rather than digits."""
+
+    def _replace_compound(match: re.Match[str]) -> str:
+        return str(_CARDINAL_TENS[match.group(1)] + _ORDINAL_ONES[match.group(2)])
+
+    text = _COMPOUND_ORDINAL_PATTERN.sub(_replace_compound, normalized)
+
+    def _replace_single(match: re.Match[str]) -> str:
+        return str(_ALL_ORDINAL_WORDS[match.group(1)])
+
+    return _ORDINAL_WORD_PATTERN.sub(_replace_single, text)
+
+
 def _future_month_day(*, day: int, month: int, today: date) -> date | None:
     """Resolve a month/day expression to the next non-past calendar date."""
 
@@ -83,6 +135,7 @@ def parse_natural_date(
     # Strip harmless conversational filler words
     normalized = re.sub(r"\b(?:then|please|for me|instead|ok|okay)\s*$", "", normalized).strip()
     normalized = " ".join(normalized.split())
+    normalized = _spell_out_ordinal_days_as_digits(normalized)
 
     if re.search(r"\bday\s+after\s+tomorrow\b", normalized):
         return today + timedelta(days=2)
@@ -259,6 +312,22 @@ def spoken_phone_to_digits(value: str) -> str:
     return result
 
 
+def extract_phone_digit_fragment(message: str) -> str | None:
+    """Return recognizable phone digits from one utterance, or None if the
+    message does not look like a phone-digit fragment at all.
+
+    Reuses spoken_phone_to_digits's own strict vocabulary (any word outside
+    digit words and phone filler words raises) so this only ever matches
+    genuinely digit-like utterances - never ordinary sentences.
+    """
+
+    try:
+        digits = spoken_phone_to_digits(message)
+    except CustomerInputError:
+        return None
+    return digits or None
+
+
 def parse_phone_field(
     value: str,
     normalize: Callable[[str], str],
@@ -275,6 +344,102 @@ def parse_phone_field(
         return normalize(digits)
     except ValueError as spoken_error:
         raise CustomerInputError(str(spoken_error)) from spoken_error
+
+
+def accumulate_phone_digits(
+    message: str,
+    *,
+    pending_digits: str,
+    parse: Callable[[str], str],
+) -> tuple[str | None, str]:
+    """Resolve a phone number from one message, falling back to digit-
+    fragment accumulation across turns for spoken numbers that arrive in
+    pieces (e.g. "zero seven seven" ... "one two three" ... "four five six
+    seven"). This is the ONE shared accumulation contract every workflow
+    that collects a customer phone (booking, cancellation, rescheduling)
+    should call, so normalization/completion validation never diverges
+    between them even though each workflow keeps its own accumulator field.
+
+    Returns (validated_phone, updated_pending_digits): phone is None while
+    more digits are still needed, and pending_digits is the accumulator
+    value the caller should persist - empty once resolved (or when this
+    message plainly isn't a phone fragment at all, leaving prior digits
+    untouched only when the caller wants that; see the incomplete branch
+    below which explicitly threads pending_digits through unchanged for a
+    non-fragment message so no unrelated turn can wipe an in-progress
+    accumulation).
+    """
+
+    try:
+        return parse(message), ""
+    except (CustomerInputError, ValueError):
+        pass
+    fragment_digits = extract_phone_digit_fragment(message)
+    # Only treat THIS message as a PARTIAL fragment when either we are
+    # already mid-accumulation (a continuation, whatever its own length) or
+    # it's clearly too short to be a complete number on its own (below the
+    # minimum valid phone length everywhere in this codebase). A single
+    # already-complete-length submission with no prior fragment (e.g. a
+    # typed but too-long number) is a genuine invalid phone, not a
+    # fragment to accumulate.
+    if not fragment_digits or not (pending_digits or len(fragment_digits) < 7):
+        return None, pending_digits
+    accumulated = pending_digits + fragment_digits
+    try:
+        return parse(accumulated), ""
+    except (CustomerInputError, ValueError):
+        return None, accumulated
+
+
+_RELATIVE_PHONE_WORD_COUNTS = {"one": 1, "two": 2, "three": 3, "four": 4}
+_RELATIVE_PHONE_CORRECTION_PATTERN = re.compile(
+    r"\blast\s+(?:(one|two|three|four|\d+)\s+)?(digit|digits)\b[^\d]*?\bto\s+(\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def apply_relative_phone_digit_correction(
+    message: str,
+    current_phone: str | None,
+) -> str | None:
+    """Return a phone corrected per "change the last N digit(s) to X" phrasing.
+
+    Returns None when the message does not express this exact shape, or when
+    the stated digit count does not unambiguously match the replacement
+    digits supplied - an intentionally conservative match so this never
+    silently guesses at a genuinely ambiguous correction. "last digit to X"
+    (no explicit count, singular) implies exactly one digit; "last digits to
+    X" with no explicit count is treated as ambiguous rather than guessed.
+    """
+
+    if not current_phone:
+        return None
+    match = _RELATIVE_PHONE_CORRECTION_PATTERN.search(message)
+    if match is None:
+        return None
+    count_token, digit_word, replacement_digits = (
+        match.group(1),
+        match.group(2),
+        match.group(3),
+    )
+    if count_token is None:
+        if digit_word.casefold() != "digit":
+            return None
+        count = 1
+    else:
+        count = _RELATIVE_PHONE_WORD_COUNTS.get(count_token.casefold())
+        if count is None:
+            try:
+                count = int(count_token)
+            except ValueError:
+                return None
+    if count != len(replacement_digits):
+        return None
+    if count < 1 or count >= len(current_phone):
+        return None
+    if not current_phone[-count:].isdigit():
+        return None
+    return current_phone[:-count] + replacement_digits
 
 
 def normalize_configured_phone(

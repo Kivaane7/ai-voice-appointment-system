@@ -238,12 +238,54 @@ def test_cancellation_proposal_is_checkpoint_safe_and_context_bound(
         flow.model_dump(mode="json"),
         proposal.model_dump(mode="json"),
     ) == "CONFIRM"
+    assert decide_cancellation_with_context(
+        "Yes, cancel it.",
+        flow.model_dump(mode="json"),
+        proposal.model_dump(mode="json"),
+    ) == "CONFIRM"
     assert decide_cancellation_with_context("yes", None, None) == "AMBIGUOUS"
     assert decide_cancellation_with_context(
         "maybe",
         flow.model_dump(mode="json"),
         proposal.model_dump(mode="json"),
     ) == "AMBIGUOUS"
+
+
+def test_cancellation_confirmation_negation_and_mangled_confirm(
+    cancellation_database,
+) -> None:
+    """Safe affirmative variants must confirm, negation must take priority
+    over any confirm-shaped word, and background/noise text must not be
+    accepted as confirmation."""
+
+    settings, factory = cancellation_database
+    proposal = cancellation_proposal(settings, factory)
+    flow = CancellationFlowState(
+        active=True,
+        appointment_reference=proposal.appointment.appointment_reference,
+        normalized_phone=proposal.appointment.normalized_phone,
+        verified_appointment=proposal.appointment,
+        proposal=proposal,
+        confirmation_state="pending_confirmation",
+    )
+    flow_dump = flow.model_dump(mode="json")
+    proposal_dump = proposal.model_dump(mode="json")
+
+    for affirmative in ("yeah", "go ahead", "confirm cancellation", "confirmed", "mhm", "mm-hmm", "uh-huh"):
+        assert (
+            decide_cancellation_with_context(affirmative, flow_dump, proposal_dump)
+            == "CONFIRM"
+        )
+    assert (
+        decide_cancellation_with_context("don't cancel", flow_dump, proposal_dump)
+        == "REJECT"
+    )
+    assert (
+        decide_cancellation_with_context(
+            "The content number is 1-800-800-800.", flow_dump, proposal_dump
+        )
+        == "AMBIGUOUS"
+    )
 
 
 @pytest.mark.parametrize(
@@ -538,6 +580,34 @@ def test_phone_first_unique_cancellation_and_yes_this_one(
             .select_from(AppointmentOperation)
             .where(AppointmentOperation.operation_type == "CANCEL")
         ) == 1
+
+
+def test_cancellation_phone_fragments_accumulate_across_turns(
+    cancellation_database,
+) -> None:
+    """Real human evidence: saying a phone number in pieces during
+    cancellation ("077" ... "123" ... "1234") repeatedly re-asked for the
+    phone number instead of accumulating - only typing the whole number at
+    once worked. This must accumulate the same way booking does."""
+
+    settings, factory = cancellation_database
+    graph, service = cancellation_runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to cancel my appointment.", session=session)
+        first = service.respond(
+            "nine four zero zero zero",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        assert "continue with the rest" in first.response.casefold()
+
+        second = service.respond(
+            "zero zero zero zero zero zero",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        assert "Please confirm this appointment cancellation" in second.response
+        assert TEST_REFERENCE in second.response
 
 
 def test_phone_first_multiple_cancellation_disambiguates(

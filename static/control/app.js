@@ -527,7 +527,17 @@ async function refreshAll() {
     return;
   }
   state.loading = true;
-  setStatus("loading", "Loading");
+  setStatus("loading", "Refreshing…");
+  const globalRefreshBtn = byId("btn-global-refresh");
+  const refreshLabel = byId("refresh-label");
+  if (globalRefreshBtn) {
+    globalRefreshBtn.classList.add("loading");
+    globalRefreshBtn.disabled = true;
+  }
+  if (refreshLabel) {
+    refreshLabel.textContent = "Refreshing…";
+  }
+
   try {
     await Promise.all([
       loadOperationsSummary(),
@@ -553,18 +563,21 @@ async function refreshAll() {
     byId("failure-list").innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`;
   } finally {
     state.loading = false;
+    if (globalRefreshBtn) {
+      globalRefreshBtn.classList.remove("loading");
+      globalRefreshBtn.disabled = false;
+    }
+    if (refreshLabel) {
+      refreshLabel.textContent = "Refresh Data";
+    }
   }
 }
 
 document.addEventListener("DOMContentLoaded", function () {
-  byId("btn-refresh-operations").addEventListener("click", refreshAll);
-  byId("btn-refresh-conversations").addEventListener("click", refreshAll);
-  byId("btn-refresh-voice-sessions").addEventListener("click", refreshAll);
-  byId("btn-refresh-failures").addEventListener("click", refreshAll);
-  byId("btn-refresh-knowledge").addEventListener("click", refreshAll);
-  byId("btn-refresh-handoffs").addEventListener("click", refreshAll);
-  byId("btn-refresh-reminders").addEventListener("click", refreshAll);
-  byId("btn-refresh-calendar").addEventListener("click", refreshAll);
+  const globalRefresh = byId("btn-global-refresh");
+  if (globalRefresh) {
+    globalRefresh.addEventListener("click", refreshAll);
+  }
 
   const btnToggleConv = byId("btn-toggle-conversations");
   if (btnToggleConv) {

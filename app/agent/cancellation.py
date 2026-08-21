@@ -288,6 +288,7 @@ class CancellationFlowState(BaseModel):
     )
     proposal: CancellationProposal | None = None
     confirmation_state: str | None = None
+    pending_phone_digits: str = ""
 
     @classmethod
     def new_conversation(cls) -> "CancellationFlowState":

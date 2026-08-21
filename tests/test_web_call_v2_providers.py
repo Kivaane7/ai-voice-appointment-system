@@ -253,8 +253,8 @@ def test_committed_transcript_invokes_agent_exactly_once() -> None:
         agent, vad_factory=ScriptedVad, speech_to_text=stt, text_to_speech=RecordingTts()
     )
     state = service.create_session()
-    frame1 = make_audio_frame(sine_pcm16(duration_seconds=0.3).payload, sequence=1)
-    frame2 = make_audio_frame(sine_pcm16(duration_seconds=0.3).payload, sequence=2)
+    frame1 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=1)
+    frame2 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=2)
 
     service.accept_audio_frame(state.voice_session_id, frame1, session="s")
     events = service.accept_audio_frame(state.voice_session_id, frame2, session="s")
@@ -290,7 +290,12 @@ def test_empty_transcript_is_ignored_and_returns_to_listening() -> None:
 
 
 def test_multiple_sequential_turns_each_invoke_agent_exactly_once() -> None:
-    agent = RecordingAgentService()
+    # A response sharing no words with the canned user transcript, so the
+    # second turn (which this synchronous test fires immediately after the
+    # first, with no real elapsed time) is never mistaken for a self-echo
+    # of the assistant's own reply during the AEC warmup window - this test
+    # is about CyclingVad turn-counting, not self-echo behavior.
+    agent = RecordingAgentService(response="Certainly, one moment please.")
     stt = RecordingSttWithPartial()
     service = VoiceSessionService(
         agent, vad_factory=CyclingVad, speech_to_text=stt, text_to_speech=RecordingTts()
@@ -298,7 +303,7 @@ def test_multiple_sequential_turns_each_invoke_agent_exactly_once() -> None:
     state = service.create_session()
 
     for index in range(4):  # two full start/stop turns
-        frame = make_audio_frame(sine_pcm16(duration_seconds=0.1).payload, sequence=index)
+        frame = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=index)
         service.accept_audio_frame(state.voice_session_id, frame, session="s")
 
     assert len(agent.calls) == 2
@@ -541,7 +546,10 @@ def test_resolve_turn_policy_patient_for_date_and_reference_prompts() -> None:
 
 
 def test_silence_thresholds_never_approach_accidental_multi_second_buffer() -> None:
-    assert silence_duration_ms_for_policy(TurnPolicy.EAGER) == 500
+    # EAGER raised from 500ms to 700ms: real human evidence showed a single
+    # sentence with a natural mid-clause pause ("Hello ... I would like to
+    # book an appointment") being split into two separate committed turns.
+    assert silence_duration_ms_for_policy(TurnPolicy.EAGER) == 700
     assert silence_duration_ms_for_policy(TurnPolicy.PATIENT) == 1100
     assert silence_duration_ms_for_policy(TurnPolicy.PATIENT) < 2000
 
@@ -555,14 +563,19 @@ def test_vad_receives_patient_turn_policy_after_assistant_asks_for_phone_number(
     state = service.create_session()
     vad: ScriptedVad = state.vad  # type: ignore[assignment]
 
-    frame1 = make_audio_frame(sine_pcm16(duration_seconds=0.1).payload, sequence=1)
-    frame2 = make_audio_frame(sine_pcm16(duration_seconds=0.1).payload, sequence=2)
+    # 1.0s per frame: long enough that the captured utterance duration
+    # stays plausible for the canned "I want to book an appointment"
+    # transcript under the turn-quality gate's speaking-rate sanity check -
+    # this fake VAD/STT pair models turn-policy wiring, not real audio
+    # timing.
+    frame1 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=1)
+    frame2 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=2)
     service.accept_audio_frame(state.voice_session_id, frame1, session="s")
     service.accept_audio_frame(state.voice_session_id, frame2, session="s")
 
     assert state.turn_policy == TurnPolicy.PATIENT
 
-    frame3 = make_audio_frame(sine_pcm16(duration_seconds=0.1).payload, sequence=3)
+    frame3 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=3)
     service.accept_audio_frame(state.voice_session_id, frame3, session="s")
     assert TurnPolicy.PATIENT in vad.turn_policy_calls
 
@@ -578,8 +591,8 @@ def test_voice_turn_and_typed_chat_share_the_same_thread_id() -> None:
     )
     state = service.create_session(thread_id="shared-thread-1")
 
-    frame1 = make_audio_frame(sine_pcm16(duration_seconds=0.1).payload, sequence=1)
-    frame2 = make_audio_frame(sine_pcm16(duration_seconds=0.1).payload, sequence=2)
+    frame1 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=1)
+    frame2 = make_audio_frame(sine_pcm16(duration_seconds=1.0).payload, sequence=2)
     service.accept_audio_frame(state.voice_session_id, frame1, session="s")
     service.accept_audio_frame(state.voice_session_id, frame2, session="s")
 

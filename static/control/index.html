@@ -9,25 +9,31 @@
   <body>
     <main class="shell">
       <header class="hero">
-        <div>
+        <div class="hero-content">
           <p class="eyebrow">Operator Control</p>
           <h1>Techorin AI Receptionist</h1>
           <p class="subtitle">
-            A small live control surface for verified business knowledge and
-            human handoff requests, reminders, and notification automation.
+            A live control surface for verified business knowledge,
+            human handoff requests, reminders, and calendar automation.
           </p>
         </div>
-        <div class="status-card" aria-live="polite">
-          <span id="system-status-dot" class="status-dot status-loading"></span>
-          <div>
-            <p class="status-label">System status</p>
-            <strong id="system-status-text">Loading</strong>
+        <div class="hero-actions">
+          <div class="status-card" aria-live="polite">
+            <span id="system-status-dot" class="status-dot status-loading"></span>
+            <div>
+              <p class="status-label">System status</p>
+              <strong id="system-status-text">Loading</strong>
+            </div>
           </div>
+          <button id="btn-global-refresh" class="primary btn-global-refresh" aria-label="Refresh all dashboard data" title="Refresh all data">
+            <span class="refresh-icon" aria-hidden="true">&#x21bb;</span>
+            <span id="refresh-label">Refresh Data</span>
+          </button>
         </div>
       </header>
 
       <nav class="nav-bar" aria-label="Dashboard Sections">
-        <a href="#section-overview" class="nav-link">Overview</a>
+        <a href="#section-overview" class="nav-link active">Overview</a>
         <a href="#section-conversations" class="nav-link">Conversations</a>
         <a href="#section-voice-sessions" class="nav-link">Voice Sessions</a>
         <a href="#section-issues" class="nav-link">System Health</a>
@@ -37,221 +43,220 @@
         <a href="#section-calendar" class="nav-link">Calendar</a>
       </nav>
 
-      <section class="grid">
-        <article id="section-overview" class="panel panel-overview">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Operations Overview</p>
-              <h2>Session & domain summary</h2>
+      <!-- TWO INDEPENDENT VERTICAL COLUMN STACKS ON DESKTOP -->
+      <section class="grid dashboard-grid">
+        <!-- LEFT INDEPENDENT COLUMN -->
+        <div class="dashboard-col col-left">
+          <article id="section-overview" class="panel panel-overview">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Operations Overview</p>
+                <h2>Session & domain summary</h2>
+              </div>
             </div>
-            <button id="btn-refresh-operations" class="ghost">Refresh</button>
-          </div>
 
-          <dl class="metrics metrics-overview">
-            <div>
-              <dt>Total Conversations</dt>
-              <dd id="metric-total-convs">0</dd>
-            </div>
-            <div>
-              <dt>Active Handoffs</dt>
-              <dd id="metric-active-handoffs">0</dd>
-            </div>
-            <div>
-              <dt>Booked</dt>
-              <dd id="metric-booked">0</dd>
-            </div>
-            <div>
-              <dt>Rescheduled</dt>
-              <dd id="metric-rescheduled">0</dd>
-            </div>
-            <div>
-              <dt>Cancelled</dt>
-              <dd id="metric-cancelled">0</dd>
-            </div>
-            <div>
-              <dt>Interaction Failures</dt>
-              <dd id="metric-failed-convs">0</dd>
-            </div>
-          </dl>
+            <dl class="metrics metrics-overview">
+              <div>
+                <dt>Total Convs</dt>
+                <dd id="metric-total-convs">0</dd>
+              </div>
+              <div>
+                <dt>Handoffs</dt>
+                <dd id="metric-active-handoffs">0</dd>
+              </div>
+              <div>
+                <dt>Booked</dt>
+                <dd id="metric-booked">0</dd>
+              </div>
+              <div>
+                <dt>Rescheduled</dt>
+                <dd id="metric-rescheduled">0</dd>
+              </div>
+              <div>
+                <dt>Cancelled</dt>
+                <dd id="metric-cancelled">0</dd>
+              </div>
+              <div>
+                <dt>Failures</dt>
+                <dd id="metric-failed-convs">0</dd>
+              </div>
+            </dl>
 
-          <div id="integration-pills" class="scheduler-card">
-            Loading integration health…
-          </div>
-        </article>
-
-        <article id="section-conversations" class="panel panel-conversations">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Conversations & Outcomes</p>
-              <h2>Recent customer sessions</h2>
+            <div id="integration-pills" class="scheduler-card">
+              Loading integration health…
             </div>
-            <div class="actions">
-              <button id="btn-toggle-conversations" class="ghost">View all conversations</button>
-              <button id="btn-refresh-conversations" class="ghost">Refresh</button>
+          </article>
+
+          <article id="section-voice-sessions" class="panel panel-voice-sessions">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Browser voice operations</p>
+                <h2>Voice sessions</h2>
+              </div>
             </div>
-          </div>
 
-          <div id="conversation-list" class="handoff-list scrollable-list" aria-live="polite">
-            Loading recent conversations…
-          </div>
-        </article>
-
-        <article id="section-voice-sessions" class="panel panel-conversations">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Browser voice operations</p>
-              <h2>Voice sessions</h2>
+            <div id="voice-session-list" class="handoff-list scrollable-list" aria-live="polite">
+              Loading voice sessions…
             </div>
-            <button id="btn-refresh-voice-sessions" class="ghost">Refresh</button>
-          </div>
+          </article>
 
-          <div id="voice-session-list" class="handoff-list scrollable-list" aria-live="polite">
-            Loading voice sessions…
-          </div>
-        </article>
-
-        <article id="section-issues" class="panel panel-issues">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">System Health</p>
-              <h2>Recent operational issues</h2>
+          <article id="section-knowledge" class="panel panel-knowledge">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Receptionist knowledge</p>
+                <h2>Trusted answer test</h2>
+              </div>
             </div>
-            <button id="btn-refresh-failures" class="ghost">Refresh</button>
-          </div>
 
-          <div id="failure-list" class="handoff-list scrollable-list" aria-live="polite">
-            Loading operational issues…
-          </div>
-        </article>
+            <dl class="metrics">
+              <div>
+                <dt>Tenant</dt>
+                <dd id="knowledge-tenant">—</dd>
+              </div>
+              <div>
+                <dt>Documents</dt>
+                <dd id="knowledge-documents">0</dd>
+              </div>
+              <div>
+                <dt>Chunks</dt>
+                <dd id="knowledge-chunks">0</dd>
+              </div>
+            </dl>
 
-        <article id="section-knowledge" class="panel panel-knowledge">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Receptionist knowledge</p>
-              <h2>Trusted answer test</h2>
+            <p id="knowledge-categories" class="pill-row">No categories loaded.</p>
+            <p id="knowledge-updated" class="muted">Latest update: —</p>
+
+            <label class="field">
+              <span>Ask from approved business knowledge</span>
+              <textarea id="knowledge-question" rows="2">What are your opening hours?</textarea>
+            </label>
+            <button id="btn-test-knowledge" class="primary">Test knowledge answer</button>
+
+            <div id="knowledge-result" class="result" aria-live="polite">
+              Ask a question to verify the grounded receptionist response.
             </div>
-            <button id="btn-refresh-knowledge" class="ghost">Refresh</button>
-          </div>
+          </article>
 
-          <dl class="metrics">
-            <div>
-              <dt>Tenant</dt>
-              <dd id="knowledge-tenant">—</dd>
+          <article id="section-automation" class="panel panel-automation">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Automation / notifications</p>
+                <h2>Reminder delivery status</h2>
+              </div>
             </div>
-            <div>
-              <dt>Documents</dt>
-              <dd id="knowledge-documents">0</dd>
-            </div>
-            <div>
-              <dt>Chunks</dt>
-              <dd id="knowledge-chunks">0</dd>
-            </div>
-          </dl>
 
-          <p id="knowledge-categories" class="pill-row">No categories loaded.</p>
-          <p id="knowledge-updated" class="muted">Latest update: —</p>
+            <dl class="metrics metrics-reminders">
+              <div>
+                <dt>Pending</dt>
+                <dd id="reminders-pending">0</dd>
+              </div>
+              <div>
+                <dt>Sent</dt>
+                <dd id="reminders-sent">0</dd>
+              </div>
+              <div>
+                <dt>Failed</dt>
+                <dd id="reminders-failed">0</dd>
+              </div>
+              <div>
+                <dt>Skipped</dt>
+                <dd id="reminders-skipped">0</dd>
+              </div>
+              <div>
+                <dt>Cancelled</dt>
+                <dd id="reminders-cancelled">0</dd>
+              </div>
+            </dl>
 
-          <label class="field">
-            <span>Ask from approved business knowledge</span>
-            <textarea id="knowledge-question" rows="3">What are your opening hours?</textarea>
-          </label>
-          <button id="btn-test-knowledge" class="primary">Test knowledge answer</button>
-
-          <div id="knowledge-result" class="result" aria-live="polite">
-            Ask a question to verify the grounded receptionist response.
-          </div>
-        </article>
-
-        <article id="section-handoffs" class="panel panel-handoffs">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Human handoff</p>
-              <h2>Operator queue</h2>
+            <div class="scheduler-card">
+              <span class="pill">Scheduler integration: <strong id="scheduler-mode">—</strong></span>
+              <span class="pill">Trigger command: <strong id="scheduler-command">—</strong></span>
             </div>
-            <button id="btn-refresh-handoffs" class="ghost">Refresh</button>
-          </div>
 
-          <div id="handoff-list" class="handoff-list" aria-live="polite">
-            Loading handoff queue…
-          </div>
-        </article>
+            <div id="reminder-list" class="handoff-list scrollable-list" aria-live="polite">
+              Loading reminder activity…
+            </div>
+          </article>
+        </div>
 
-        <article id="section-automation" class="panel panel-automation">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Automation / notifications</p>
-              <h2>Reminder delivery status</h2>
+        <!-- RIGHT INDEPENDENT COLUMN -->
+        <div class="dashboard-col col-right">
+          <article id="section-conversations" class="panel panel-conversations">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Conversations & Outcomes</p>
+                <h2>Recent customer sessions</h2>
+              </div>
+              <div class="actions">
+                <button id="btn-toggle-conversations" class="ghost">View all conversations</button>
+              </div>
             </div>
-            <button id="btn-refresh-reminders" class="ghost">Refresh</button>
-          </div>
 
-          <dl class="metrics metrics-reminders">
-            <div>
-              <dt>Pending</dt>
-              <dd id="reminders-pending">0</dd>
+            <div id="conversation-list" class="handoff-list scrollable-list" aria-live="polite">
+              Loading recent conversations…
             </div>
-            <div>
-              <dt>Sent</dt>
-              <dd id="reminders-sent">0</dd>
-            </div>
-            <div>
-              <dt>Failed</dt>
-              <dd id="reminders-failed">0</dd>
-            </div>
-            <div>
-              <dt>Skipped</dt>
-              <dd id="reminders-skipped">0</dd>
-            </div>
-            <div>
-              <dt>Cancelled</dt>
-              <dd id="reminders-cancelled">0</dd>
-            </div>
-          </dl>
+          </article>
 
-          <div class="scheduler-card">
-            <span class="pill">Scheduler integration: <strong id="scheduler-mode">—</strong></span>
-            <span class="pill">Trigger command: <strong id="scheduler-command">—</strong></span>
-          </div>
-
-          <div id="reminder-list" class="handoff-list" aria-live="polite">
-            Loading reminder activity…
-          </div>
-        </article>
-
-        <article id="section-calendar" class="panel panel-calendar">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">Calendar sync</p>
-              <h2>Google Calendar outbox</h2>
+          <article id="section-issues" class="panel panel-issues">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">System Health</p>
+                <h2>Recent operational issues</h2>
+              </div>
             </div>
-            <button id="btn-refresh-calendar" class="ghost">Refresh</button>
-          </div>
 
-          <dl class="metrics">
-            <div>
-              <dt>Pending</dt>
-              <dd id="calendar-pending">0</dd>
+            <div id="failure-list" class="handoff-list scrollable-list" aria-live="polite">
+              Loading operational issues…
             </div>
-            <div>
-              <dt>Synced</dt>
-              <dd id="calendar-synced">0</dd>
-            </div>
-            <div>
-              <dt>Failed</dt>
-              <dd id="calendar-failed">0</dd>
-            </div>
-          </dl>
+          </article>
 
-          <div class="scheduler-card">
-            <span class="pill">Provider: <strong id="calendar-provider">—</strong></span>
-            <span class="pill">Status: <strong id="calendar-provider-status">—</strong></span>
-            <span class="pill">Trigger: <strong id="calendar-trigger">—</strong></span>
-          </div>
+          <article id="section-handoffs" class="panel panel-handoffs">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Human handoff</p>
+                <h2>Operator queue</h2>
+              </div>
+            </div>
 
-          <div id="calendar-list" class="handoff-list" aria-live="polite">
-            Loading calendar sync activity…
-          </div>
-        </article>
+            <div id="handoff-list" class="handoff-list scrollable-list" aria-live="polite">
+              Loading handoff queue…
+            </div>
+          </article>
+
+          <article id="section-calendar" class="panel panel-calendar">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Calendar sync</p>
+                <h2>Google Calendar outbox</h2>
+              </div>
+            </div>
+
+            <dl class="metrics">
+              <div>
+                <dt>Pending</dt>
+                <dd id="calendar-pending">0</dd>
+              </div>
+              <div>
+                <dt>Synced</dt>
+                <dd id="calendar-synced">0</dd>
+              </div>
+              <div>
+                <dt>Failed</dt>
+                <dd id="calendar-failed">0</dd>
+              </div>
+            </dl>
+
+            <div class="scheduler-card">
+              <span class="pill">Provider: <strong id="calendar-provider">—</strong></span>
+              <span class="pill">Status: <strong id="calendar-provider-status">—</strong></span>
+              <span class="pill">Trigger: <strong id="calendar-trigger">—</strong></span>
+            </div>
+
+            <div id="calendar-list" class="handoff-list scrollable-list" aria-live="polite">
+              Loading calendar sync activity…
+            </div>
+          </article>
+        </div>
       </section>
     </main>
 

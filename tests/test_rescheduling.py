@@ -405,6 +405,37 @@ def test_phone_first_reschedule_and_compound_target(
     assert state.displayed_options
 
 
+def test_reschedule_phone_fragments_accumulate_across_turns(
+    reschedule_database,
+) -> None:
+    """Same shared phone-fragment-accumulation contract as booking and
+    cancellation - a phone spoken in pieces must accumulate rather than
+    repeatedly re-asking for the number."""
+
+    settings, _, factory = reschedule_database
+    graph, service = runtime(settings, factory)
+    with factory() as session:
+        intent = service.respond("I want to reschedule my appointment.", session=session)
+        first = service.respond(
+            "nine four zero zero zero",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+        assert "continue with the rest" in first.response.casefold()
+
+        second = service.respond(
+            "zero zero zero zero zero zero",
+            session=session,
+            thread_id=intent.thread_id,
+        )
+
+    assert "I verified your current appointment" in second.response
+    snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+    state = RescheduleFlowState.model_validate(snapshot.values["reschedule_flow"])
+    assert state.verified_appointment is not None
+    assert state.pending_phone_digits == ""
+
+
 def test_reschedule_informational_interruption_preserves_replacement_candidates(
     reschedule_database,
 ) -> None:

@@ -117,6 +117,43 @@ def test_demo_js_real_web_call_prefers_webrtc_with_websocket_fallback() -> None:
         assert 'params.get("voiceTransport") === "websocket"' in js_text
 
 
+def test_demo_js_reuses_microphone_stream_and_does_not_fallback_after_mic_failure() -> None:
+    """Realtime fallback may reuse a live mic, but must not retry after mic acquisition fails."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        assert "function acquireRealtimeMicrophone(source, existingStream)" in js_text
+        assert "mic_request_reused" in js_text
+        assert "err.isMicrophoneAcquisitionError = true" in js_text
+        assert "if (err && err.isMicrophoneAcquisitionError)" in js_text
+        assert "return startRealtimeWebSocketCall(liveMicStream)" in js_text
+
+
+def test_demo_js_webrtc_remote_audio_is_attached_played_and_sound_controlled() -> None:
+    """WebRTC remote assistant audio must be a real playable audio element."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        assert response.status_code == 200
+        js_text = response.text
+        ontrack_block = js_text.split("realtimePeerConnection.ontrack = function")[1].split("};")[0]
+        assert "document.createElement(\"audio\")" in ontrack_block
+        assert "document.body.appendChild(realtimeRemoteAudio)" in ontrack_block
+        assert "realtimeRemoteAudio.playsInline = true" in ontrack_block
+        assert "realtimeRemoteAudio.srcObject = event.streams[0]" in ontrack_block
+        assert "attemptRealtimeRemoteAudioPlayback(\"webrtc_ontrack\")" in ontrack_block
+        assert "function syncRealtimeRemoteAudioMute()" in js_text
+        assert "function attemptRealtimeRemoteAudioPlayback(source)" in js_text
+        assert "realtimeRemoteAudio.play()" in js_text
+        assert "syncRealtimeRemoteAudioMute();" in js_text.split(
+            "btnMute.addEventListener(\"click\""
+        )[1]
+
+
 def test_demo_js_real_web_call_surfaces_connection_and_audio_diagnostics() -> None:
     """WebRTC Web Call must not sit in silent CONNECTING without media proof."""
 
@@ -553,6 +590,211 @@ def test_demo_js_fetches_voice_provider_status() -> None:
         js = response.text
         assert "/voice/providers/status" in js
         assert "refreshVoiceProviderStatus" in js
+
+
+def test_chat_speech_synthesis_does_not_speak_while_web_call_is_active() -> None:
+    """TEST 1: while a Web Call (WebRTC or WebSocket realtime transport) is
+    the active assistant-audio owner, Chat's browser speechSynthesis must
+    be gated off - it must never also read the same reply aloud through an
+    independent, unsynchronized path."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        js = response.text
+        speak_response_block = js.split("function speakResponse(text)")[1].split("\n  }\n")[0]
+        assert "realtimeActive" in speak_response_block
+        assert 'audioOwner === "WEBRTC"' in speak_response_block
+        assert (
+            'if (isMuted || !("speechSynthesis" in window) || realtimeActive '
+            '|| audioOwner === "WEBRTC") {'
+            in speak_response_block
+        )
+
+
+def test_voice_to_chat_stops_webrtc_playback_before_chat_resumes() -> None:
+    """TEST 2: switching from Voice to Chat must stop the active Web Call
+    (flushing queued playback and clearing the remote WebRTC audio
+    element) before Chat is shown, so the old call can never keep
+    speaking in the background."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        js = response.text
+        switch_mode_block = js.split("function switchMode(mode)")[1].split("\n  }\n")[0]
+        assert 'if (mode === "chat")' in switch_mode_block
+        assert "stopRealtimeWebCall()" in switch_mode_block
+        assert 'audioOwner = "NONE"' in switch_mode_block
+        assert 'audioOwner = "CHAT"' in switch_mode_block
+
+
+def test_voice_to_chat_preserves_thread_id_while_stopping_playback() -> None:
+    """TEST 2b: switching Voice -> Chat must stop WebRTC playback/transport
+    without ever touching the shared conversation thread - stopRealtimeWebCall()
+    tears down transport-only state and must never reset currentThreadId, so
+    Chat continues the same conversation rather than starting a new one."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        js = response.text
+        def _function_body(marker: str) -> str:
+            after = js.split(marker, 1)[1]
+            next_fn = after.find("\n  function ")
+            next_async_fn = after.find("\n  async function ")
+            candidates = [pos for pos in (next_fn, next_async_fn) if pos != -1]
+            end = min(candidates) if candidates else len(after)
+            return after[:end]
+
+        stop_block = _function_body("function stopRealtimeWebCall()")
+        assert "currentThreadId = " not in stop_block
+        switch_mode_block = _function_body("function switchMode(mode)")
+        assert "currentThreadId = " not in switch_mode_block
+
+
+def _js_function_body(js: str, marker: str) -> str:
+    after = js.split(marker, 1)[1]
+    next_fn = after.find("\n  function ")
+    next_async_fn = after.find("\n  async function ")
+    candidates = [pos for pos in (next_fn, next_async_fn) if pos != -1]
+    end = min(candidates) if candidates else len(after)
+    return after[:end]
+
+
+def test_audio_owner_state_machine_covers_all_required_transitions() -> None:
+    """The explicit audioOwner state machine (NONE/CHAT/WEBRTC) must govern
+    every transition point: Voice Web Call becoming active claims WEBRTC,
+    Voice->Chat clears it and hands ownership to CHAT (with a defensive
+    speechSynthesis resume() in case Chrome left the engine paused from
+    the old call), Chat->Voice clears back to NONE before WebRTC starts,
+    Stop Web Call releases WEBRTC ownership, and speakResponse refuses to
+    speak whenever WEBRTC currently owns audio."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        js = client.get("/demo/app.js").text
+
+        assert 'let audioOwner = "NONE";' in js
+
+        webrtc_start_block = _js_function_body(js, "async function startRealtimeWebRtcCall")
+        assert 'audioOwner = "WEBRTC"' in webrtc_start_block
+
+        switch_mode_block = _js_function_body(js, "function switchMode(mode)")
+        assert 'audioOwner = "NONE"' in switch_mode_block
+        assert 'audioOwner = "CHAT"' in switch_mode_block
+        # Resume-after-paused defense must run on the Voice -> Chat path,
+        # before Chat claims ownership.
+        assert "speechSynthesis.paused" in switch_mode_block
+        assert "speechSynthesis.resume()" in switch_mode_block
+        none_index = switch_mode_block.index('audioOwner = "NONE"')
+        chat_index = switch_mode_block.index('audioOwner = "CHAT"')
+        resume_index = switch_mode_block.index("speechSynthesis.resume()")
+        assert none_index < resume_index < chat_index
+
+        barge_in_block = _js_function_body(js, "function cancelAssistantSpeechForBargeIn()")
+        assert 'audioOwner = "NONE"' in barge_in_block
+
+        stop_block = _js_function_body(js, "function stopRealtimeWebCall()")
+        assert 'audioOwner === "WEBRTC"' in stop_block
+        assert 'audioOwner = "NONE"' in stop_block
+
+        speak_response_block = _js_function_body(js, "function speakResponse(text)")
+        assert 'audioOwner === "WEBRTC"' in speak_response_block
+        assert "speechSynthesis.paused" in speak_response_block
+        assert "speechSynthesis.resume()" in speak_response_block
+
+
+def test_chat_tts_lifecycle_instrumentation_present() -> None:
+    """speakResponse must emit safe (no response text), structured
+    lifecycle diagnostics at every stage - requested/skipped (with a
+    reason)/started/ended/error - so a real human test can determine
+    exactly where audio is being lost without guessing."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        js = client.get("/demo/app.js").text
+        speak_response_block = _js_function_body(js, "function speakResponse(text)")
+        assert '"chat_tts_requested"' in speak_response_block
+        assert '"chat_tts_skipped"' in speak_response_block
+        assert '"chat_tts_started"' in speak_response_block
+        assert '"chat_tts_ended"' in speak_response_block
+        assert '"chat_tts_error"' in speak_response_block
+        # No response text is ever passed into these log calls.
+        assert "chat_tts_started\", text" not in speak_response_block
+        assert "chat_tts_requested\", text" not in speak_response_block
+
+
+def test_chat_to_voice_cancels_speech_synthesis_before_webrtc_starts() -> None:
+    """TEST 3: starting Web Call from Chat (Start Speaking / Web call
+    button) must cancel any in-flight browser speechSynthesis first, so
+    Chat's voice can never keep talking over the new Kokoro/WebRTC audio."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        js = response.text
+        assert "function cancelAssistantSpeechForBargeIn()" in js
+        cancel_block = js.split("function cancelAssistantSpeechForBargeIn()")[1].split("\n  }\n")[0]
+        assert "window.speechSynthesis.cancel()" in cancel_block
+        start_speaking_block = js.split("async function startSpeaking()")[1].split("\n  }\n")[0]
+        # cancelAssistantSpeechForBargeIn() must run before startRealtimeWebCall().
+        cancel_pos = start_speaking_block.find("cancelAssistantSpeechForBargeIn()")
+        start_call_pos = start_speaking_block.find("startRealtimeWebCall()")
+        assert cancel_pos != -1 and start_call_pos != -1
+        assert cancel_pos < start_call_pos
+
+
+def test_stop_web_call_leaves_no_orphan_remote_audio() -> None:
+    """TEST 4: Stop Web Call must flush queued playback and pause/clear/
+    remove the remote WebRTC audio element - no remote audio may continue
+    playing after the call is stopped."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        js = response.text
+        stop_block = js.split("function stopRealtimeWebCall()")[1].split("\n  }\n")[0]
+        assert "stopRealtimePlaybackForGeneration()" in stop_block
+        assert "realtimeRemoteAudio.pause()" in stop_block
+        assert "realtimeRemoteAudio.srcObject = null" in stop_block
+        assert "realtimeRemoteAudio.remove()" in stop_block
+        assert "realtimePeerConnection.close()" in stop_block
+
+
+def test_new_conversation_clears_all_playback_systems() -> None:
+    """TEST 5: New Conversation must cancel speechSynthesis and stop the
+    Web Call (which itself flushes Web Audio and the remote WebRTC track) -
+    every assistant-audio system is cleared, not just one."""
+
+    app = create_app()
+    with TestClient(app) as client:
+        response = client.get("/demo/app.js")
+        js = response.text
+        reset_block = js.split("function resetConversation()")[1].split("\n  }\n")[0]
+        assert "window.speechSynthesis.cancel()" in reset_block
+        assert "stopRealtimeWebCall()" in reset_block
+
+
+def test_webrtc_response_audio_delta_has_no_web_audio_duplicate_path() -> None:
+    """TEST 6: regression lock for the double-playback fix - the WebRTC
+    transport must never route RESPONSE_AUDIO_DELTA payloads over the data
+    channel (where playRealtimeAudioDelta() would decode and play them a
+    second time via Web Audio, overlapping the native RTP track)."""
+
+    webrtc_source = (
+        Path(__file__).resolve().parent.parent / "app" / "voice" / "webrtc.py"
+    ).read_text(encoding="utf-8")
+    send_event_block = webrtc_source.split("async def send_event(self, event: VoiceEvent) -> None:")[1]
+    send_event_block = send_event_block.split("\n    async def send_audio")[0]
+    assert "await self.send_audio(event)" in send_event_block
+    assert "return" in send_event_block
+    # The generic data-channel .send() call must come AFTER the early
+    # return for RESPONSE_AUDIO_DELTA, so it's unreachable for that event.
+    return_pos = send_event_block.find("return")
+    generic_send_pos = send_event_block.find("self._data_channel.send(")
+    assert return_pos != -1 and generic_send_pos != -1
+    assert return_pos < generic_send_pos
 
 
 def test_no_secrets_or_model_urls_in_static_files() -> None:

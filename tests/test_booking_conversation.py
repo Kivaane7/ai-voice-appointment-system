@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timezone
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -26,6 +27,7 @@ from app.db.models.appointment import (
     Appointment,
     AppointmentStatusHistory,
     BlockedPeriod,
+    Customer,
     Service,
     Staff,
     StaffService,
@@ -39,6 +41,7 @@ from app.services.booking_conversation import (
 )
 from app.services.cancellation_conversation import CancellationConversationService
 from app.services.customer_input import CustomerInputError
+from app.services.outcomes import ConversationOutcomeService
 from scripts.seed_demo_appointment_data import seed_demo_data
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -176,6 +179,36 @@ def test_identity_conflict_confirmation_rejects_bare_affirmation(
 ) -> None:
     with pytest.raises(CustomerInputError):
         BookingConversationService._confirmed_customer_name(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "What appointment did I just book?",
+        "What did I book?",
+        "Which service have I booked?",
+        "What have I booked so far?",
+    ],
+)
+def test_retrospective_booking_question_defers_to_receptionist_model(
+    message: str,
+) -> None:
+    """A past-tense question about an existing booking must not be
+    misread as new-booking intent and restart the collection flow - it
+    should defer (return None) so the receptionist model can answer from
+    conversation history instead."""
+
+    service = BookingConversationService(
+        organisation_slug="booking-conversation-test",
+        business_timezone="Asia/Colombo",
+    )
+    result = service.process(
+        session=None,
+        thread_id="thread-retrospective",
+        user_message=message,
+        current_state=BookingFlowState(),
+    )
+    assert result is None
 
 
 def test_identity_conflict_confirmation_does_not_change_general_name_parser() -> None:
@@ -402,6 +435,42 @@ def booking_runtime_with_cancellation(settings: Settings, session_factory):
         cancellation_conversation=CancellationConversationService(
             organisation_slug=settings.demo_organisation_slug,
             now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    return graph, service
+
+
+def booking_runtime_with_outcomes(settings: Settings, session_factory):
+    """Runtime wired exactly like production - real ConversationOutcomeService
+    included - so retrospective appointment-recall answers are grounded from
+    the same trusted source production uses, not left ungrounded/untestable."""
+
+    graph = build_conversation_graph(
+        FallbackModel(),
+        InMemorySaver(),
+        business_timezone=settings.demo_business_timezone,
+        booking_executor=BookingExecutionService(
+            session_factory,
+            now_factory=lambda: FIXED_NOW,
+        ),
+    )
+    service = ConversationAgentService(
+        graph=graph,
+        provider="test",
+        model_name="deterministic",
+        booking_conversation=BookingConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            business_timezone=settings.demo_business_timezone,
+            result_limit=5,
+            demo_phone_region=settings.demo_phone_region,
+            now_factory=lambda: FIXED_NOW,
+        ),
+        cancellation_conversation=CancellationConversationService(
+            organisation_slug=settings.demo_organisation_slug,
+            now_factory=lambda: FIXED_NOW,
+        ),
+        outcome_service=ConversationOutcomeService(
+            organisation_slug=settings.demo_organisation_slug,
         ),
     )
     return graph, service
@@ -1125,6 +1194,56 @@ def test_explicit_confirmation_creates_exactly_one_real_appointment() -> None:
 
 
 @pytest.mark.integration
+def test_next_turn_after_successful_confirmation_is_not_routed_back_to_confirmation() -> None:
+    """Real human evidence: after a booking was confirmed successfully, a
+    later unrelated turn ("hello") still got routed back to
+    "Please say 'confirm booking'..." as if a confirmation were still
+    pending. Success must atomically clear all pending-confirmation state
+    so the very next turn behaves like normal receptionist conversation."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771110033")
+        thread_id = turns["intent"].thread_id
+
+        with factory() as session:
+            confirmed = service.respond(
+                "Confirm booking", session=session, thread_id=thread_id
+            )
+            next_turn = service.respond(
+                "hello", session=session, thread_id=thread_id
+            )
+
+        assert confirmed.response.startswith("Your appointment has been confirmed.")
+        assert "confirm booking" not in next_turn.response.casefold()
+        assert "no booking awaiting confirmation" not in next_turn.response.casefold()
+
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+        assert snapshot.next == ()
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.proposal is None
+        assert flow.confirmation_state is None
+        assert flow.pending_phone_digits == ""
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
 def test_rejection_and_invalid_ordinal_create_no_appointment() -> None:
     settings, database_url = require_booking_test_settings()
     config = Config(str(PROJECT_ROOT / "alembic.ini"))
@@ -1192,6 +1311,24 @@ def test_rejection_and_invalid_ordinal_create_no_appointment() -> None:
             )
         assert rejected.response == "Okay. What would you like to change?"
         assert count == 0
+
+        # Real human evidence: after rejecting a proposal, revising the date
+        # and then answering the freshly-asked time-preference question
+        # ("Morning time.") must not be misread as a stale slot selection
+        # against the rejected proposal's now-invalid displayed options.
+        with factory() as session:
+            new_date_turn = service.respond(
+                "Next Monday", session=session, thread_id=thread_id
+            )
+            period_turn = service.respond(
+                "Morning time.", session=session, thread_id=thread_id
+            )
+        assert "morning, afternoon" in new_date_turn.response.casefold()
+        assert "displayed options" not in period_turn.response.casefold()
+        assert (
+            "available appointment times" in period_turn.response
+            or "no available" in period_turn.response.casefold()
+        )
     finally:
         with factory.begin() as session:
             organisation_id = session.scalar(
@@ -1203,6 +1340,153 @@ def test_rejection_and_invalid_ordinal_create_no_appointment() -> None:
                 session.execute(
                     delete(Organisation).where(Organisation.id == organisation_id)
                 )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_second_booking_after_first_confirmed_and_cancelled_gets_fresh_availability(
+) -> None:
+    """Regression for the explicit item-10 scenario: book -> confirm ->
+    cancel that appointment -> start a second booking in the same
+    conversation -> select service/date/morning must show a genuinely
+    fresh availability list, never a stale option-selection prompt left
+    over from the first booking."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime_with_cancellation(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771110044")
+        thread_id = turns["intent"].thread_id
+
+        with factory() as session:
+            confirmed = service.respond(
+                "Confirm booking", session=session, thread_id=thread_id
+            )
+            assert confirmed.response.startswith("Your appointment has been confirmed.")
+
+            second_intent = service.respond(
+                "I want to book another appointment.",
+                session=session,
+                thread_id=thread_id,
+            )
+            service.respond(
+                "Initial Consultation", session=session, thread_id=thread_id
+            )
+            service.respond("Tomorrow", session=session, thread_id=thread_id)
+            second_slots = service.respond(
+                "Morning", session=session, thread_id=thread_id
+            )
+
+        assert "displayed options" not in second_intent.response.casefold()
+        assert (
+            "available appointment times" in second_slots.response
+            or "no available" in second_slots.response.casefold()
+        )
+        assert "displayed options" not in second_slots.response.casefold()
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_rejected_booking_then_another_booking_gets_fully_fresh_state() -> None:
+    """CONFIRMED root cause for the real recording's slot-options-invisible
+    defect: reject_booking() intentionally keeps service/date/time so the
+    customer can revise one detail of the SAME rejected attempt - but
+    "I want to book another appointment" is an explicit restart signal.
+    Before the fix this reused the stale service/date, silently ignored
+    the customer's new "Initial Consultation"/"Next Monday" answers
+    (re-asking the period question instead), and would eventually reach a
+    slot-selection prompt for a service/date the customer never chose in
+    the second attempt. After the fix, every step surfaces the expected
+    question and the availability list is genuinely rendered before any
+    slot-selection prompt can appear."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771110088")
+        thread_id = turns["intent"].thread_id
+
+        with factory() as session:
+            rejected = service.respond(
+                "Don't book it", session=session, thread_id=thread_id
+            )
+            assert rejected.response == "Okay. What would you like to change?"
+
+            restarted = service.respond(
+                "I want to book another appointment",
+                session=session,
+                thread_id=thread_id,
+            )
+            assert restarted.response == "Which service would you like to book?"
+
+            service_turn = service.respond(
+                "Initial Consultation", session=session, thread_id=thread_id
+            )
+            assert service_turn.response == "What date would you prefer for Initial Consultation?"
+
+            date_turn = service.respond(
+                "Next Monday", session=session, thread_id=thread_id
+            )
+            assert "morning, afternoon" in date_turn.response.casefold()
+
+            period_turn = service.respond(
+                "morning", session=session, thread_id=thread_id
+            )
+        # The exact contract required: this response must contain the
+        # actual rendered option list, never just a bare
+        # "choose one of the displayed options" prompt with nothing shown.
+        assert "available appointment times" in period_turn.response
+        assert "1." in period_turn.response
+        assert period_turn.response != (
+            "Please choose one of the displayed options by number, such as first or second."
+        )
+
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.service_name == "Initial Consultation"
+        assert flow.displayed_options
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
         engine.dispose()
 
 
@@ -1576,7 +1860,8 @@ def test_demo_phone_rejection_and_acceptance() -> None:
     # Override the global cached settings used by get_settings() so the
     # booking conversation validator sees the demo region in this test.
     import app.core.config as _cfg
-    _cfg.get_settings.cache_clear()
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
     _cfg.get_settings = lambda: settings
     config = Config(str(PROJECT_ROOT / "alembic.ini"))
     config.attributes["database_url"] = database_url
@@ -1619,6 +1904,529 @@ def test_demo_phone_rejection_and_acceptance() -> None:
                 session.execute(
                     delete(Organisation).where(Organisation.id == organisation_id)
                 )
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_multi_utterance_spoken_phone_digits_accumulate_to_valid_number() -> None:
+    """A human speaking a phone number often pauses mid-way, so real speech
+    recognition can hand each pause to us as a separate VAD utterance. Each
+    fragment must accumulate rather than being rejected outright."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+            service.respond("Demo Customer", session=session, thread_id=intent.thread_id)
+
+            first_fragment = service.respond(
+                "zero seven seven", session=session, thread_id=intent.thread_id
+            )
+            assert "continue with the rest" in first_fragment.response.casefold()
+
+            second_fragment = service.respond(
+                "one two three", session=session, thread_id=intent.thread_id
+            )
+            assert "continue with the rest" in second_fragment.response.casefold()
+
+            final = service.respond(
+                "four five six seven", session=session, thread_id=intent.thread_id
+            )
+            assert "Please confirm these booking details" in final.response
+            assert "Phone: +94771234567" in final.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_partial_phone_fragments_never_finalize_short_of_ten_digits() -> None:
+    """Real human evidence: "zero seven seven" then "one two three four"
+    (7 digits total) must NOT finalize as a completed phone - it must stay
+    incomplete and keep asking for more digits, not silently accept a
+    7-digit non-number as "Phone: 0771234"."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+            service.respond("Demo Customer", session=session, thread_id=intent.thread_id)
+
+            service.respond("zero seven seven", session=session, thread_id=intent.thread_id)
+            seven_digits = service.respond(
+                "one two three four", session=session, thread_id=intent.thread_id
+            )
+            assert "Please confirm" not in seven_digits.response
+            assert "continue with the rest" in seven_digits.response.casefold()
+
+            snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+            flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+            assert flow.customer_phone is None
+            assert flow.pending_phone_digits == "0771234"
+
+            final = service.respond(
+                "five six seven", session=session, thread_id=intent.thread_id
+            )
+            assert "Phone: +94771234567" in final.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "incomplete_phone",
+    ["0771234", "07745123", "077123123"],
+)
+def test_incomplete_phone_values_never_create_a_proposal(incomplete_phone: str) -> None:
+    """Application-level (not just helper-function) contract check: a
+    7/8/9-digit incomplete local number must never let the flow reach a
+    booking proposal, regardless of whether it arrives as one typed
+    message or as spoken digit fragments."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+            service.respond("Demo Customer", session=session, thread_id=intent.thread_id)
+
+            result = service.respond(
+                incomplete_phone, session=session, thread_id=intent.thread_id
+            )
+        assert "Please confirm" not in result.response
+
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_phone is None
+        assert flow.proposal is None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_changing_phone_during_collection_resets_accumulator_cleanly() -> None:
+    """A stale in-progress fragment must not survive an explicit request to
+    change the phone number, and the new number's prefix must never be
+    lost - real human evidence showed "077" + "1231234" collapsing to
+    "1231234" because the old accumulator state leaked into a message that
+    should have started a clean number."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+            service.respond("Demo Customer", session=session, thread_id=intent.thread_id)
+            service.respond("zero seven seven", session=session, thread_id=intent.thread_id)
+
+            final = service.respond(
+                "0771234567", session=session, thread_id=intent.thread_id
+            )
+            assert "Phone: +94771234567" in final.response
+
+            changed = service.respond(
+                "I would like to change the phone number",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+            flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+            assert flow.customer_phone is None
+            assert flow.pending_phone_digits == ""
+
+            service.respond("zero seven seven", session=session, thread_id=intent.thread_id)
+            service.respond("one two three", session=session, thread_id=intent.thread_id)
+            new_final = service.respond(
+                "four five six seven", session=session, thread_id=intent.thread_id
+            )
+            assert "Phone: +94771234567" in new_final.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_raw_digit_fragments_with_spaces_also_accumulate() -> None:
+    """STT output like '0 7 7 8 0 0' (raw spaced digits) must accumulate
+    the same way as spoken digit words."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    import app.core.config as _cfg
+
+    if hasattr(_cfg.get_settings, "cache_clear"):
+        _cfg.get_settings.cache_clear()
+    _cfg.get_settings = lambda: settings
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+            service.respond("Demo Customer", session=session, thread_id=intent.thread_id)
+
+            service.respond("0 7 7", session=session, thread_id=intent.thread_id)
+            final = service.respond(
+                "8 0 0 5 1 2 3", session=session, thread_id=intent.thread_id
+            )
+            assert "Please confirm these booking details" in final.response
+            assert "Phone: +94778005123" in final.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_service_relist_request_during_selection_preserves_state() -> None:
+    """Asking to hear the services again while the flow is waiting for a
+    service selection must re-display the list and stay in the same
+    booking state - never restart, never lose collected context."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            assert intent.response == "Which service would you like to book?"
+
+            relisted = service.respond(
+                "Can you tell all the available services?",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+            assert "Initial Consultation" in relisted.response
+            assert "Document Review" in relisted.response
+            assert "could not match" not in relisted.response.casefold()
+
+            chosen = service.respond(
+                "Initial Consultation", session=session, thread_id=intent.thread_id
+            )
+        assert chosen.response == "What date would you prefer for Initial Consultation?"
+
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.active is True
+        assert flow.service_name == "Initial Consultation"
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_garbled_stt_sentence_is_not_accepted_as_customer_name() -> None:
+    """Obvious sentence-shaped STT garbage during the name step must be
+    rejected, re-prompting rather than silently becoming the customer's
+    name on the persisted booking."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            selection = service.respond("First", session=session, thread_id=intent.thread_id)
+            assert selection.response == "What name should I use for this appointment?"
+
+            garbled = service.respond(
+                "The name shall have been respected by that.",
+                session=session,
+                thread_id=intent.thread_id,
+            )
+        assert garbled.response == "What name should I use for this appointment?"
+
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_name is None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_conversational_filler_is_not_accepted_as_customer_name() -> None:
+    """Real human evidence: a lone "And" (a filler word VAD handed over as
+    its own utterance while the customer was still thinking) was accepted
+    as the customer's name. Filler/acknowledgement tokens must be rejected
+    when they are the ENTIRE name candidate, while genuine short names
+    ("Annie") keep working normally."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+
+            rejected = service.respond(
+                "And", session=session, thread_id=intent.thread_id
+            )
+            assert rejected.response == "What name should I use for this appointment?"
+
+            snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+            flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+            assert flow.customer_name is None
+
+            accepted = service.respond(
+                "Annie", session=session, thread_id=intent.thread_id
+            )
+            assert accepted.response == "What phone number should I use for the booking?"
+            snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+            flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+            assert flow.customer_name == "Annie"
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_thinking_aloud_filler_is_not_accepted_as_customer_name() -> None:
+    """Real recording evidence: a confirmation summary showed
+    "Customer: I mean" - the customer was audibly still thinking out loud,
+    and that got captured and accepted as their name. Extended
+    thinking-aloud filler phrases must be rejected the same way single-word
+    filler already is, while "John Silva" (a genuine two-word name) keeps
+    working normally."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            service.respond("Tomorrow", session=session, thread_id=intent.thread_id)
+            service.respond("Morning", session=session, thread_id=intent.thread_id)
+            service.respond("First", session=session, thread_id=intent.thread_id)
+
+            rejected = service.respond(
+                "I mean", session=session, thread_id=intent.thread_id
+            )
+            assert rejected.response == "What name should I use for this appointment?"
+            snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+            flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+            assert flow.customer_name is None
+
+            accepted = service.respond(
+                "John Silva", session=session, thread_id=intent.thread_id
+            )
+            assert accepted.response == "What phone number should I use for the booking?"
+            snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+            flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+            assert flow.customer_name == "John Silva"
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_earliest_slot_at_time_preference_question_books_first_option() -> None:
+    """Real human evidence: saying "Book the earliest slot." while the
+    system is asking morning/afternoon/evening/any just repeated the
+    period question. This should resolve to period=ANY and immediately
+    select the first available slot, reusing existing availability +
+    slot-ordinal resolution rather than new booking logic."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        with factory() as session:
+            intent = service.respond("I want to book an appointment.", session=session)
+            service.respond("Initial Consultation", session=session, thread_id=intent.thread_id)
+            asked_period = service.respond(
+                "Tomorrow", session=session, thread_id=intent.thread_id
+            )
+            earliest = service.respond(
+                "Book the earliest slot.", session=session, thread_id=intent.thread_id
+            )
+
+        assert "morning, afternoon" in asked_period.response.casefold()
+        assert earliest.response == "What name should I use for this appointment?"
+        snapshot = graph.get_state({"configurable": {"thread_id": intent.thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.selected_slot is not None
+        assert flow.time_preference == "any"
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
         engine.dispose()
 
 
@@ -2081,6 +2889,542 @@ def test_pending_booking_name_correction_preserves_slot_and_rebuilds_review() ->
 
 
 @pytest.mark.integration
+def test_identity_conflict_relative_phone_correction_resolves_without_loop() -> None:
+    """Regression for the reported phone-conflict loop: once an identity
+    conflict is triggered, "change the last digit to N" must resolve against
+    the candidate phone instead of repeating the static conflict message."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        # Seeded "Demo Customer" already owns +94000000000; a different name
+        # on the same phone triggers the identity conflict.
+        conflict_turns = complete_proposal(
+            service, factory, phone="+94000000000", name="Different Demo Name"
+        )
+        conflict_thread_id = conflict_turns["intent"].thread_id
+        assert "different name" in conflict_turns["proposal"].response
+
+        with factory() as session:
+            corrected = service.respond(
+                "Sorry, that's wrong. Change the last digit to 1.",
+                session=session,
+                thread_id=conflict_thread_id,
+            )
+
+        assert "already associated with an existing customer" not in corrected.response
+        assert "Please confirm these booking details" in corrected.response
+        assert "Phone: +94000000001" in corrected.response
+
+        snapshot = graph.get_state({"configurable": {"thread_id": conflict_thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.identity_name_conflict is False
+        assert flow.customer_phone == "+94000000001"
+        assert snapshot.values["pending_booking_proposal"] is not None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_identity_conflict_full_replacement_correction_resolves() -> None:
+    """During an identity conflict, an explicit full replacement number
+    ("Actually use ...") must also resolve, not just relative corrections."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        conflict_turns = complete_proposal(
+            service, factory, phone="+94000000000", name="Different Demo Name"
+        )
+        conflict_thread_id = conflict_turns["intent"].thread_id
+
+        with factory() as session:
+            corrected = service.respond(
+                "Actually use 0779876543.",
+                session=session,
+                thread_id=conflict_thread_id,
+            )
+
+        assert "already associated with an existing customer" not in corrected.response
+        assert "Phone: +94779876543" in corrected.response
+        snapshot = graph.get_state({"configurable": {"thread_id": conflict_thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_phone == "+94779876543"
+        assert flow.identity_name_conflict is False
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_pending_confirmation_relative_and_full_phone_corrections_become_authoritative() -> None:
+    """Away from any identity conflict, both a relative digit correction and
+    a full-replacement correction at the pending-confirmation stage must
+    become authoritative, and the corrected value must survive through to
+    the actually persisted appointment/customer record."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(
+            service, factory, phone="+94771000011", name="Relative Correction Demo"
+        )
+        thread_id = turns["intent"].thread_id
+        assert "Phone: +94771000011" in turns["proposal"].response
+
+        with factory() as session:
+            relative_corrected = service.respond(
+                "Sorry, that's wrong. Change the last digit to 8.",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "Phone: +94771000018" in relative_corrected.response
+
+        with factory() as session:
+            full_corrected = service.respond(
+                "No, that's wrong. My number is 0712345678.",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "Phone: +94712345678" in full_corrected.response
+
+        with factory() as session:
+            confirmed = service.respond(
+                "confirm booking",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "confirmed" in confirmed.response.casefold()
+
+        with factory() as session:
+            customer = session.scalars(
+                select(Customer).where(Customer.name == "Relative Correction Demo")
+            ).first()
+            assert customer is not None
+            assert customer.phone == "+94712345678"
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_phone_correction_summary_reflects_only_corrected_number() -> None:
+    """After a correction, the booking summary must show only the corrected
+    number - the previous value must not remain authoritative anywhere."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(
+            service, factory, phone="+94771000022", name="Summary Correction Demo"
+        )
+        thread_id = turns["intent"].thread_id
+
+        with factory() as session:
+            corrected = service.respond(
+                "Change the last digit to 9.",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "Phone: +94771000029" in corrected.response
+        assert "+94771000022" not in corrected.response
+
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_phone == "+94771000029"
+        assert flow.proposal is not None
+        assert flow.proposal.customer_draft.normalized_phone == "+94771000029"
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_ambiguous_relative_phone_correction_asks_once_and_does_not_loop() -> None:
+    """A digit-count mismatch ("last two digits to 8") is genuinely
+    ambiguous and must not be silently guessed - it should ask for the
+    number again rather than repeating a static conflict-style response."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(
+            service, factory, phone="+94771000033", name="Ambiguous Correction Demo"
+        )
+        thread_id = turns["intent"].thread_id
+
+        with factory() as session:
+            ambiguous = service.respond(
+                "Change the last two digits to 8.",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "already associated with an existing customer" not in ambiguous.response
+        assert "+94771000033" not in ambiguous.response
+
+        with factory() as session:
+            follow_up = service.respond(
+                "0779876540",
+                session=session,
+                thread_id=thread_id,
+            )
+        # No repeated stale response across the two turns - genuine progress.
+        assert follow_up.response != ambiguous.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_invalid_corrected_phone_is_rejected_and_original_stays_safe() -> None:
+    """An invalid corrected phone number must be rejected (per existing
+    validation rules), not silently accepted, and must not corrupt state."""
+
+    settings, database_url = require_booking_test_settings()
+    settings = Settings(**{**settings.model_dump(), "demo_phone_region": "LK"})
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime(settings, factory)
+    try:
+        turns = complete_proposal(
+            service, factory, phone="+94771000044", name="Invalid Correction Demo"
+        )
+        thread_id = turns["intent"].thread_id
+
+        with factory() as session:
+            rejected = service.respond(
+                "Actually use 0123456.",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "valid" in rejected.response.casefold()
+        assert "0123456" not in rejected.response
+
+        # An invalid attempted correction resets to asking for the number
+        # again (safe: no corruption, no invalid value ever stored) rather
+        # than silently keeping a stale value or crashing.
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+        flow = BookingFlowState.model_validate(snapshot.values["booking_flow"])
+        assert flow.customer_phone in (None, "+94771000044")
+        assert flow.customer_phone != "+94123456"
+
+        with factory() as session:
+            recovered = service.respond(
+                "0779876540",
+                session=session,
+                thread_id=thread_id,
+            )
+        assert "Phone: +94779876540" in recovered.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_appointment_recall_grounds_answer_in_persisted_booking() -> None:
+    """After a successful booking, retrospective questions must be answered
+    from the actual persisted appointment (via ConversationOutcome), never
+    from the model's own freeform memory."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime_with_outcomes(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771000055", name="Recall Demo")
+        thread_id = turns["intent"].thread_id
+        with factory() as session:
+            confirmed = service.respond("confirm booking", session=session, thread_id=thread_id)
+        assert "confirmed" in confirmed.response.casefold()
+
+        with factory() as session:
+            what_booked = service.respond(
+                "What appointment did I just book?", session=session, thread_id=thread_id
+            )
+        with factory() as session:
+            which_time = service.respond(
+                "Which appointment time did I choose?", session=session, thread_id=thread_id
+            )
+
+        assert "Initial Consultation" in what_booked.response
+        assert "Second" not in what_booked.response  # no leaked internal selection wording
+        assert "you haven't booked" not in what_booked.response.casefold()
+        assert "which service would you like" not in what_booked.response.casefold()
+        assert "Initial Consultation" in which_time.response
+        assert re.search(r"\d{1,2}:\d{2}\s*(?:AM|PM)", which_time.response) is not None
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_appointment_recall_survives_many_turns_on_the_same_thread() -> None:
+    """Recall must keep working across many later turns on the SAME
+    thread_id - this is the exact mechanism that makes Voice<->Chat
+    continuity and Stop/Start Web Call work: both transports and any
+    number of reconnects always call the identical
+    ConversationAgentService.respond(thread_id=...) with no channel
+    branching, so whatever holds true for repeated same-thread calls here
+    holds true across those transports too."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime_with_outcomes(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771000066", name="Continuity Demo")
+        thread_id = turns["intent"].thread_id
+        with factory() as session:
+            service.respond("confirm booking", session=session, thread_id=thread_id)
+
+        # Simulate reconnecting several times (Stop/Start Web Call, or
+        # switching Voice<->Chat) - the same thread_id, several turns later.
+        with factory() as session:
+            service.respond("What are your opening hours?", session=session, thread_id=thread_id)
+        with factory() as session:
+            service.respond("Is parking available?", session=session, thread_id=thread_id)
+        with factory() as session:
+            recalled = service.respond(
+                "When is my appointment?", session=session, thread_id=thread_id
+            )
+
+        assert "Initial Consultation" in recalled.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_new_conversation_does_not_inherit_previous_appointment() -> None:
+    """A fresh, unrelated thread must never automatically recall a
+    DIFFERENT thread's booking - only the New Conversation reset boundary
+    clears context, and a brand new thread never had any to begin with."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime_with_outcomes(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771000077", name="Isolation Demo")
+        thread_id = turns["intent"].thread_id
+        with factory() as session:
+            service.respond("confirm booking", session=session, thread_id=thread_id)
+
+        with factory() as session:
+            fresh = service.respond(
+                "What appointment did I just book?", session=session, thread_id=None
+            )
+
+        assert fresh.thread_id != thread_id
+        assert "Initial Consultation" not in fresh.response
+        assert "Isolation Demo" not in fresh.response
+        assert "don't have a booking recorded" in fresh.response.casefold()
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_unrelated_thread_cannot_retrieve_another_customers_appointment() -> None:
+    """A separate customer's own thread asking the same recall question
+    must never surface a DIFFERENT customer's appointment - grounding is
+    strictly per-thread, never a cross-thread/cross-customer lookup."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime_with_outcomes(settings, factory)
+    try:
+        victim_turns = complete_proposal(
+            service, factory, phone="+94771000088", name="Victim Customer"
+        )
+        victim_thread_id = victim_turns["intent"].thread_id
+        with factory() as session:
+            service.respond("confirm booking", session=session, thread_id=victim_thread_id)
+
+        # A different customer, in their OWN separate thread, asks the same
+        # retrospective question - must not see the victim's booking.
+        with factory() as session:
+            attacker = service.respond(
+                "What appointment did I just book?", session=session, thread_id=None
+            )
+
+        assert attacker.thread_id != victim_thread_id
+        assert "Victim Customer" not in attacker.response
+        assert "+94771000088" not in attacker.response
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
+def test_identity_safeguards_unchanged_for_cancellation_with_outcome_recall_enabled() -> None:
+    """Enabling appointment-recall grounding must not weaken or bypass the
+    existing reference/phone identity-verification requirement for
+    cancellation - recall is read-only and strictly same-thread; it must
+    have no effect on the separate, explicit-verification cancellation
+    flow."""
+
+    settings, database_url = require_booking_test_settings()
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    command.upgrade(config, "head")
+    engine = create_engine(database_url)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    seed_demo_data(settings=settings, session_factory=factory, today=date(2026, 8, 10))
+    graph, service = booking_runtime_with_outcomes(settings, factory)
+    try:
+        turns = complete_proposal(service, factory, phone="+94771000099", name="Cancel Demo")
+        thread_id = turns["intent"].thread_id
+        with factory() as session:
+            service.respond("confirm booking", session=session, thread_id=thread_id)
+
+        with factory() as session:
+            attempt = service.respond(
+                "I want to cancel my appointment.", session=session, thread_id=thread_id
+            )
+        assert attempt.response == (
+            "Please provide your appointment reference or the phone number used for the booking."
+        )
+    finally:
+        with factory.begin() as session:
+            organisation_id = session.scalar(
+                select(Organisation.id).where(
+                    Organisation.slug == settings.demo_organisation_slug
+                )
+            )
+            if organisation_id is not None:
+                session.execute(delete(Organisation).where(Organisation.id == organisation_id))
+        engine.dispose()
+
+
+@pytest.mark.integration
 def test_never_mind_during_booking_clears_state_without_mutation() -> None:
     settings, database_url = require_booking_test_settings()
     config = Config(str(PROJECT_ROOT / "alembic.ini"))
@@ -2292,7 +3636,7 @@ def test_booking_active_field_boundaries_and_switches_remain_safe() -> None:
         assert "focused on appointment-related help" in phone_boundary.response
         assert "phone number" not in phone_boundary.response.casefold()
         assert "Please confirm these booking details" in proposal.response
-        assert "Please say 'confirm booking'" in hitl_unrelated.response
+        assert "Say yes if you would like me to confirm" in hitl_unrelated.response
         assert switched.response == (
             "Please provide your appointment reference or the phone number used for the booking."
         )

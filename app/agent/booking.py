@@ -562,6 +562,10 @@ class BookingFlowState(BaseModel):
     identity_name_conflict: bool = False
     existing_customer_name: str | None = None
     clarification_attempts: int = Field(default=0, ge=0)
+    # Digits accumulated across multiple spoken phone-number utterances
+    # ("zero seven seven" ... "one two three four five six seven") while a
+    # single turn's digits are not yet enough to form a valid phone number.
+    pending_phone_digits: str = ""
 
     def on_service_change(
         self,
@@ -733,7 +737,7 @@ def _slot_selection_phrase_ordinals(normalized: str) -> set[int]:
         cardinal_pattern = "|".join(re.escape(variant) for variant in variants)
         if re.fullmatch(
             rf"\b(?:book|select|choose|pick)?\s*(?:the\s+)?"
-            rf"(?:slot|option)\s+(?:{cardinal_pattern})\b",
+            rf"(?:slot|option|number)\s+(?:{cardinal_pattern})\b",
             normalized,
         ):
             ordinals.add(ordinal)

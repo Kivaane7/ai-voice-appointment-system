@@ -22,9 +22,11 @@ from app.agent.booking import BookingFlowState
 from app.services.booking_conversation import BookingConversationService
 from app.services.knowledge import (
     DEMO_KNOWLEDGE_DOCUMENTS,
+    KnowledgeHit,
     KnowledgeRepository,
     KnowledgeSeedDocument,
     KnowledgeService,
+    KnowledgeSource,
 )
 from app.services.customer_input import CustomerInputError
 
@@ -179,6 +181,100 @@ def test_unknown_and_unrelated_questions_use_safe_fallback() -> None:
     assert transport.fallback
     assert "verified business information" in transport.answer
     assert not service.should_answer("who is vijay")
+
+
+class _FixedScoreRetriever:
+    """Deterministic retriever returning one attacker-controlled top hit -
+    used to reproduce the exact bug condition regardless of real lexical
+    scoring: a hit whose score clears min_score but whose category does not
+    match anything the question is actually asking about."""
+
+    def __init__(self, hits: list[KnowledgeHit]) -> None:
+        self._hits = hits
+
+    def retrieve(self, *, session, organisation_id, question, top_k):
+        del session, organisation_id, question, top_k
+        return self._hits
+
+
+def test_unrelated_top_hit_is_not_used_when_no_category_matches() -> None:
+    """Regression: a top hit that clears the raw score gate but whose
+    category has nothing to do with the question (e.g. a service
+    description hit for a transport-policy question) must never be
+    substituted in as the answer - it must fall back to the safe
+    'not verified' response instead."""
+
+    unrelated_hit = KnowledgeHit(
+        answer="Initial Consultation is a 60 minute first discussion.",
+        score=0.9,
+        source=KnowledgeSource(
+            document_id=1,
+            title="Initial Consultation service",
+            category="service",
+            source_label="Demo seed knowledge",
+        ),
+    )
+    service = KnowledgeService(
+        organisation_slug="techorin-demo",
+        retriever=_FixedScoreRetriever([unrelated_hit]),
+    )
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        answer = service.answer(
+            session=session,
+            question="Do you provide free customer transport?",
+        )
+
+    assert answer.fallback
+    assert "verified business information" in answer.answer
+    assert "Initial Consultation" not in answer.answer
+
+
+def test_unrelated_top_hit_still_used_when_question_category_matches() -> None:
+    """A genuinely category-matching hit must still be used as before -
+    the fix only removes the unsafe blanket top-hit fallback, it does not
+    make grounded answers stricter than before."""
+
+    hours_hit = KnowledgeHit(
+        answer="Open Monday to Friday from 09:00 to 17:00.",
+        score=0.9,
+        source=KnowledgeSource(
+            document_id=2,
+            title="Demo opening hours",
+            category="hours",
+            source_label="Demo seed knowledge",
+        ),
+    )
+    service = KnowledgeService(
+        organisation_slug="techorin-demo",
+        retriever=_FixedScoreRetriever([hours_hit]),
+    )
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        answer = service.answer(session=session, question="What are your opening hours?")
+
+    assert not answer.fallback
+    assert "Monday to Friday" in answer.answer
+
+
+def test_another_unsupported_business_question_uses_safe_fallback() -> None:
+    """The fix generalizes beyond transport - any business-policy question
+    with no matching verified category gets the same safe fallback."""
+
+    Session = _session_factory()
+    with Session() as session:
+        _seed(session)
+        service = KnowledgeService(organisation_slug="techorin-demo")
+
+        answer = service.answer(
+            session=session,
+            question="Do you offer wheelchair access?",
+        )
+
+    assert answer.fallback
+    assert "verified business information" in answer.answer
 
 
 def test_transactional_truth_requests_are_not_routed_to_knowledge() -> None:

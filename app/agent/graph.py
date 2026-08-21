@@ -826,8 +826,20 @@ def build_conversation_graph(
 
     def reject_booking(state: AgentState) -> dict[str, object]:
         current = BookingFlowState.model_validate(state.get("booking_flow", {}))
+        # Clear the ephemeral offered-slot state along with the proposal -
+        # a rejected proposal's displayed options are no longer valid, and
+        # leaving them in place let a later, genuinely new answer (e.g. a
+        # freshly-asked time-preference reply) get misinterpreted as a
+        # stale slot selection instead. Service/date/time preferences stay
+        # so the customer can still revise just one detail of this same
+        # booking attempt without restating everything.
         updated = current.model_copy(
-            update={"proposal": None, "confirmation_state": "rejected"},
+            update={
+                "proposal": None,
+                "confirmation_state": "rejected",
+                "displayed_options": [],
+                "selected_slot": None,
+            },
             deep=True,
         )
         return {

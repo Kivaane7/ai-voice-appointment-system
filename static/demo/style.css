@@ -1,26 +1,27 @@
 /* ============================================================
-   Techorin AI Appointment Assistant — Client Stylesheet
-   Design: Clean · Pastel Purple/Lavender · Compact Viewport-Fit
-   Target: Exact match for 3rd screenshot compact ratio & layout
+   Techorin AI Appointment Assistant — Customer Demo Stylesheet
+   Theme: Polished Lavender & Signature Purple Visual Identity
+   Target: Premium, spacious, responsive viewport-fit on desktop & laptop
    ============================================================ */
 
 :root {
-  /* Colors */
-  --bg-color: #F3EFFB;
+  /* Brand Palette */
+  --bg-color: #F7F5FC;
   --bg-card: #FFFFFF;
   --bg-card-subtle: #FAF8FE;
-  --bg-input: #F6F4FC;
+  --bg-input: #F5F2FB;
   --bg-bubble-assistant: #F2EEFA;
   --bg-bubble-user: #7140E8;
-  --bg-chip: #F1EDFC;
+  --bg-chip: #F2EDFC;
   --bg-chip-hover: #E4DCFA;
 
-  /* Brand Accents */
+  /* Accents */
   --accent: #7140E8;
   --accent-hover: #5D2BD1;
-  --accent-dark: #31157C;
-  --accent-light: #EAE3FC;
-  --accent-ring: rgba(113, 64, 232, 0.2);
+  --accent-dark: #2C176A;
+  --accent-light: #EFEAFC;
+  --accent-ring: rgba(113, 64, 232, 0.18);
+  --accent-glow: rgba(113, 64, 232, 0.28);
 
   /* Typography */
   --text-title: #2C176A;
@@ -30,30 +31,32 @@
   --text-on-accent: #FFFFFF;
 
   /* Status */
-  --color-success: #50B87B;
-  --color-warning: #D97706;
-  --color-error: #DC2626;
+  --color-success: #10B981;
+  --color-warning: #F59E0B;
+  --color-error: #EF4444;
 
   /* Borders & Shadows */
   --border-card: rgba(113, 64, 232, 0.08);
   --border-input: #E4DFF2;
   --border-pill: #E2DAF8;
-  --shadow-card: 0 12px 36px rgba(44, 23, 106, 0.05), 0 2px 6px rgba(44, 23, 106, 0.02);
+  --shadow-card: 0 10px 30px rgba(44, 23, 106, 0.04), 0 2px 6px rgba(44, 23, 106, 0.02);
   --shadow-tab: 0 2px 8px rgba(113, 64, 232, 0.12);
+  --shadow-bubble: 0 4px 16px rgba(44, 23, 106, 0.04);
+  --shadow-btn: 0 4px 14px rgba(113, 64, 232, 0.24);
 
   /* Dimensions */
-  --card-max-width: 680px;
-  --orb-size: 170px;
+  --card-max-width: 720px;
+  --orb-size: 160px;
 
   /* Radii */
-  --radius-card: 32px;
-  --radius-bubble: 20px;
+  --radius-card: 28px;
+  --radius-bubble: 22px;
   --radius-input: 26px;
-  --radius-btn: 26px;
+  --radius-btn: 24px;
 
   /* Fonts */
-  --font-heading: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-heading: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
 *, *::before, *::after {
@@ -69,7 +72,7 @@
 html, body {
   height: 100vh;
   max-height: 100vh;
-  overflow: hidden; /* STRICT: No outer browser page scrollbar */
+  overflow: hidden;
   font-family: var(--font-body);
   background-color: var(--bg-color);
   color: var(--text-primary);
@@ -81,6 +84,7 @@ button {
   cursor: pointer;
   border: none;
   background: none;
+  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 button:focus-visible {
@@ -103,57 +107,59 @@ input:focus {
   width: 100%;
   height: 100vh;
   max-height: 100vh;
-  padding: 16px 20px;
+  padding: 14px 20px 12px;
   overflow: hidden;
 }
 
 /* ────────────────────────────────────────
-   CENTERED TOP HEADER & MODE SWITCHER
+   HEADER & SEGMENTED MODE SWITCHER
 ──────────────────────────────────────── */
 .app-header {
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   flex-shrink: 0;
 }
 
 .brand-title {
   font-family: var(--font-heading);
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 800;
   color: var(--text-title);
-  letter-spacing: -0.4px;
-  margin-bottom: 2px;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  margin-bottom: 1px;
 }
 
 .brand-subtitle {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-secondary);
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  letter-spacing: -0.01em;
 }
 
 .mode-tabs {
   display: flex;
   align-items: center;
-  background: rgba(255, 255, 255, 0.75);
-  backdrop-filter: blur(8px);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(113, 64, 232, 0.12);
   padding: 3px;
   border-radius: 30px;
   box-shadow: 0 4px 16px rgba(44, 23, 106, 0.04);
 }
 
 .mode-tab {
-  padding: 7px 24px;
-  border-radius: 22px;
+  padding: 6px 24px;
+  border-radius: 20px;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
   background: transparent;
-  transition: all 0.2s ease;
+  transition: all 0.18s ease;
 }
 
 .mode-tab:hover {
@@ -167,7 +173,7 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   MAIN CONTAINER (FITS VIEWPORT)
+   MAIN CONTAINER
 ──────────────────────────────────────── */
 .app-main {
   width: 100%;
@@ -187,14 +193,50 @@ input:focus {
   flex-direction: column;
   align-items: center;
   min-height: 0;
+  opacity: 1;
+  transition: opacity 0.26s ease;
 }
 
 .mode-view.active-view {
   display: flex;
 }
 
+/* Voice <-> Chat is a channel switch on ONE continuous receptionist, not a
+   page swap. During the switch both views are briefly overlaid on top of
+   each other (absolute, same box) so the shared orb — moved by
+   animateSharedOrbTransition() in app.js — has real, measurable positions
+   in both places at once, with no layout jump. The surrounding content
+   simply cross-fades while the orb is the thing that visibly travels. */
+.app-main {
+  position: relative;
+}
+
+.mode-view.view-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.mode-view.view-fading-out,
+.mode-view.view-fading-in {
+  opacity: 0;
+}
+
+/* The shared orb must not be clipped by the chat card's rounded-corner
+   overflow while it is still large and mid-flight into the small slot. */
+.assistant-card.orb-transit {
+  overflow: visible;
+}
+
+.voice-orb.orb-flying {
+  position: relative;
+  z-index: 50;
+  pointer-events: none;
+}
+
 /* ────────────────────────────────────────
-   CHAT ASSISTANT CARD (COMPACT RATIO)
+   CHAT ASSISTANT CARD
 ──────────────────────────────────────── */
 .assistant-card {
   width: 100%;
@@ -214,23 +256,31 @@ input:focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 20px 10px;
+  padding: 12px 18px 8px;
   flex-shrink: 0;
+  border-bottom: 1px solid rgba(113, 64, 232, 0.05);
 }
 
 .header-brand-info {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
-.avatar-orb {
-  width: 40px;
-  height: 40px;
+/* Empty slot the real #voice-orb node is moved into (see
+   animateSharedOrbTransition in app.js). Sized to what the orb should
+   settle into — the orb itself supplies all its own visuals, so this
+   element only reserves layout space and rounds the clip. */
+.chat-orb-slot {
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #D8CCFF 0%, #9A78F5 40%, #7140E8 70%, #4D21BD 100%);
-  box-shadow: 0 3px 10px rgba(113, 64, 232, 0.25);
+  position: relative;
   flex-shrink: 0;
+}
+
+.chat-orb-slot .orb-core {
+  box-shadow: none;
 }
 
 .header-titles {
@@ -241,25 +291,47 @@ input:focus {
 
 .card-title {
   font-family: var(--font-heading);
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--text-title);
+  letter-spacing: -0.01em;
 }
 
 .status-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   font-size: 11.5px;
   font-weight: 600;
-  color: var(--color-success);
+  color: var(--text-secondary);
 }
 
 .status-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.status-ready .status-dot {
   background: var(--color-success);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.status-busy .status-dot {
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+  animation: dot-pulse 1.2s infinite ease-in-out;
+}
+
+.status-error .status-dot {
+  background: var(--color-error);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.2);
+}
+
+@keyframes dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.8; }
+  50% { transform: scale(1.3); opacity: 1; }
 }
 
 .header-actions {
@@ -271,29 +343,29 @@ input:focus {
 .header-btn {
   font-size: 12px;
   font-weight: 600;
-  color: var(--text-title);
-  background: #FFFFFF;
+  color: var(--text-secondary);
+  background: var(--bg-card-subtle);
   border: 1px solid var(--border-pill);
-  padding: 6px 14px;
-  border-radius: 18px;
+  padding: 6px 12px;
+  border-radius: 14px;
   transition: all 0.15s ease;
 }
 
 .header-btn:hover {
-  background: var(--bg-chip);
-  border-color: var(--accent);
+  background: var(--bg-chip-hover);
   color: var(--accent);
+  border-color: var(--accent);
 }
 
-/* DISCLAIMER BAR */
+/* DISCLAIMER BANNER */
 .demo-disclaimer {
+  padding: 7px 16px;
+  background: #F9F7FD;
+  border-bottom: 1px solid rgba(113, 64, 232, 0.06);
   font-size: 11px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-  background: var(--bg-card-subtle);
-  padding: 8px 20px;
-  border-top: 1px solid #F1EEF8;
-  border-bottom: 1px solid #F1EEF8;
+  line-height: 1.35;
+  color: var(--text-muted);
+  text-align: center;
   flex-shrink: 0;
 }
 
@@ -303,101 +375,220 @@ input:focus {
   align-items: center;
   gap: 8px;
   padding: 8px 16px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1.4;
   flex-shrink: 0;
 }
 
 .alert-warning {
   background: #FFFBEB;
-  border-bottom: 1px solid #FDE68A;
   color: #92400E;
+  border-bottom: 1px solid #FDE68A;
 }
 
 .alert-danger {
   background: #FEF2F2;
-  border-bottom: 1px solid #FECACA;
   color: #991B1B;
+  border-bottom: 1px solid #FECACA;
 }
 
-/* TRANSCRIPT CONTAINER (INTERNAL SCROLL ONLY) */
+/* CHAT TRANSCRIPT */
+/* The top-edge fade lives here, on the scroll container itself, not on
+   individual messages — and it is OFF by default. app.js's
+   updateChatOverflowFade() adds .has-overflow-top only once the
+   conversation has actually overflowed the viewport AND the user has
+   scrolled past the very top, so a short conversation (or the oldest
+   message once scrolled all the way up) is always 100% readable. A
+   message's opacity otherwise depends only on where it currently sits:
+   content fades as it physically scrolls up under the masked band, and
+   is fully readable again the moment it's scrolled back down — there is
+   no per-message "old message" state to track. */
 .chat-section {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 20px;
-  scroll-behavior: smooth;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  /* Deliberately NOT scroll-behavior: smooth — app.js's
+     scrollTranscriptToLatest() sets scrollTop = scrollHeight up to three
+     times in a row (rAF, nested rAF, setTimeout(0)) specifically to
+     guarantee the transcript actually lands at the bottom despite late
+     layout shifts (images/fonts/structured-content height). With smooth
+     scrolling those assignments become animated instead of instant, so a
+     later isScrollNearBottom() check (or the next message arriving) can
+     read a stale scrollTop mid-animation and incorrectly conclude the
+     user scrolled away, breaking auto-follow. Correctness beats a smooth
+     scroll animation here. */
+}
+
+.chat-section.has-overflow-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent 4px, black 96px, black 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 4px, black 96px, black 100%);
+}
+
+.chat-section::-webkit-scrollbar {
+  width: 5px;
+}
+
+.chat-section::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-section::-webkit-scrollbar-thumb {
+  background: #E4DFF2;
+  border-radius: 4px;
+}
+
+.chat-section::-webkit-scrollbar-thumb:hover {
+  background: #CBBFE8;
 }
 
 .chat-transcript {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  min-height: 0;
+  min-height: 100%;
 }
 
+/* Lightweight conversation surface — messages sit directly on the
+   lavender/off-white background rather than as stacked white cards. */
 .message-bubble {
   display: flex;
-  flex-direction: column;
-  max-width: 84%;
-  gap: 3px;
-}
-
-.user-bubble {
-  align-self: flex-end;
-  align-items: flex-end;
-}
-
-.assistant-bubble {
-  align-self: flex-start;
   align-items: flex-start;
-}
-
-.message-sender {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  padding: 0 4px;
-}
-
-.message-text {
-  padding: 14px 18px;
-  border-radius: var(--radius-bubble);
-  font-size: 14px;
-  line-height: 1.55;
+  gap: 8px;
+  max-width: 88%;
   word-break: break-word;
-  white-space: pre-wrap;
+  opacity: 1;
 }
 
+.message-bubble.msg-enter {
+  animation: message-enter 0.24s ease forwards;
+}
+
+@keyframes message-enter {
+  from { opacity: 0; transform: translateY(9px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.message-bubble.user-bubble {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+  max-width: 78%;
+}
+
+.message-bubble.assistant-bubble {
+  align-self: flex-start;
+}
+
+/* Sender label kept for assistive tech; visually redundant once avatar +
+   alignment communicate speaker identity. */
+.message-sender {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.message-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 3px;
+  background: radial-gradient(circle at 35% 30%, #E2D7FF 0%, #9C7AF6 40%, #7140E8 72%, #491EBD 100%);
+  box-shadow: 0 2px 6px rgba(113, 64, 232, 0.22);
+}
+
+.message-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Assistant text reads directly on the surface — no boxed card. */
 .assistant-bubble .message-text {
-  background: var(--bg-bubble-assistant);
-  color: var(--text-title);
-  border-top-left-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  line-height: 1.58;
+  padding-top: 3px;
 }
 
+/* User turns render as compact right-aligned pills. */
 .user-bubble .message-text {
   background: var(--bg-bubble-user);
   color: var(--text-on-accent);
-  border-top-right-radius: 6px;
-  font-weight: 500;
-  box-shadow: 0 4px 14px rgba(113, 64, 232, 0.22);
+  font-size: 13.5px;
+  line-height: 1.4;
+  padding: 8px 16px;
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgba(113, 64, 232, 0.18);
 }
 
-/* CHIPS */
+/* Numbered options (e.g. available appointment slots) — a scannable
+   list instead of one dense paragraph. */
+.message-list {
+  margin: 4px 0 2px;
+  padding-left: 20px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.message-list li {
+  padding: 2px 0;
+}
+
+.message-list li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* Confirmation-style "Key: value" details — a compact, scannable
+   key/value layout instead of a run-on paragraph. */
+.message-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 14px;
+  row-gap: 3px;
+  margin: 6px 0 2px;
+  padding: 10px 14px;
+  background: var(--bg-card-subtle);
+  border: 1px solid var(--border-card);
+  border-radius: 14px;
+  font-size: 13px;
+}
+
+.message-kv dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.message-kv dd {
+  color: var(--text-primary);
+  margin: 0;
+}
+
+/* QUICK START CHIPS */
 .chips-row {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 20px 10px;
+  padding: 8px 16px;
+  background: var(--bg-card);
   flex-shrink: 0;
+  border-top: 1px solid #F5F1FA;
 }
 
 .chip-btn {
   padding: 5px 12px;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--bg-chip);
   border: 1px solid var(--border-pill);
   color: var(--accent);
@@ -409,6 +600,7 @@ input:focus {
 .chip-btn:hover {
   background: var(--bg-chip-hover);
   border-color: var(--accent);
+  transform: translateY(-1px);
 }
 
 /* LOADING INDICATOR */
@@ -416,14 +608,14 @@ input:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 6px;
+  gap: 5px;
+  padding: 5px;
   flex-shrink: 0;
 }
 
 .loading-dot {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
   background: var(--accent);
   animation: bounce-dot 1.2s infinite ease-in-out;
@@ -433,8 +625,8 @@ input:focus {
 .loading-dot:nth-child(3) { animation-delay: 0.4s; }
 
 @keyframes bounce-dot {
-  0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
-  30% { transform: translateY(-5px); opacity: 1; }
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-4px); opacity: 1; }
 }
 
 .loading-sr {
@@ -447,8 +639,8 @@ input:focus {
 
 /* ANCHORED CHAT INPUT BAR */
 .chat-input-wrap {
-  padding: 14px 16px 16px;
-  border-top: 1px solid #F1EEF8;
+  padding: 10px 16px 14px;
+  border-top: 1px solid #F2EEF8;
   background: var(--bg-card);
   flex-shrink: 0;
 }
@@ -456,7 +648,7 @@ input:focus {
 .chat-form {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 .message-input {
@@ -464,11 +656,11 @@ input:focus {
   background: var(--bg-input);
   border: 1px solid var(--border-input);
   border-radius: var(--radius-input);
-  padding: 12px 20px;
+  padding: 10px 18px;
   font-family: inherit;
   font-size: 13.5px;
   color: var(--text-title);
-  min-height: 48px;
+  min-height: 44px;
   transition: all 0.15s ease;
 }
 
@@ -485,47 +677,50 @@ input:focus {
 .form-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .btn-start-speaking {
   background: var(--accent-light);
   color: var(--accent);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
-  padding: 12px 20px;
+  padding: 10px 16px;
   border-radius: var(--radius-btn);
   white-space: nowrap;
-  min-height: 48px;
+  min-height: 44px;
   transition: all 0.15s ease;
 }
 
 .btn-start-speaking:hover {
   background: #E4DCFA;
+  transform: translateY(-1px);
 }
 
 .btn-send {
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
-  padding: 12px 24px;
+  padding: 10px 20px;
   border-radius: var(--radius-btn);
-  box-shadow: 0 4px 14px rgba(113, 64, 232, 0.28);
+  box-shadow: var(--shadow-btn);
   white-space: nowrap;
-  min-height: 48px;
+  min-height: 44px;
   transition: all 0.15s ease;
 }
 
 .btn-send:hover {
   background: var(--accent-hover);
-  box-shadow: 0 6px 18px rgba(113, 64, 232, 0.38);
+  box-shadow: 0 6px 18px rgba(113, 64, 232, 0.35);
+  transform: translateY(-1px);
 }
 
 .btn-send:disabled {
   background: var(--border-input);
   box-shadow: none;
   cursor: not-allowed;
+  transform: none;
 }
 
 .interim-text {
@@ -534,56 +729,59 @@ input:focus {
   font-style: italic;
   min-height: 14px;
   text-align: center;
-  padding-top: 4px;
+  padding-top: 3px;
 }
 
 /* ────────────────────────────────────────
-   VOICE VIEW (COMPACT FITS VIEWPORT)
+   VOICE VIEW (TARGET 2 — PREMIUM ORB & FLOW)
 ──────────────────────────────────────── */
 .voice-container {
   width: 100%;
-  max-width: 620px;
+  max-width: 680px;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 0 12px;
+  padding: 4px 0 8px;
   min-height: 0;
   box-sizing: border-box;
 }
 
-/* FLOATING SPEECH BUBBLE GREETING */
+/* GREETING BUBBLE */
 .voice-greeting-bubble {
   position: relative;
   background: #FFFFFF;
   color: var(--text-title);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.48;
   font-weight: 500;
   text-align: center;
-  padding: 14px 22px;
-  border-radius: 26px;
-  box-shadow: 0 8px 24px rgba(44, 23, 106, 0.04);
+  padding: 12px 22px;
+  border-radius: 22px;
+  box-shadow: var(--shadow-bubble);
   border: 1px solid rgba(113, 64, 232, 0.08);
-  max-width: 580px;
+  max-width: 620px;
+  margin-bottom: 26px;
   flex-shrink: 0;
 }
 
 .voice-greeting-bubble::after {
   content: '';
   position: absolute;
-  bottom: -8px;
+  bottom: -7px;
   left: 50%;
   transform: translateX(-50%);
-  border-width: 8px 8px 0;
+  border-width: 7px 7px 0;
   border-style: solid;
   border-color: #FFFFFF transparent;
   display: block;
   width: 0;
 }
 
-/* CENTERED 3D PURPLE ORB */
+/* ────────────────────────────────────────
+   CENTRAL FLUID PURPLE ORB (ELEVENLABS-STYLE PRINCIPLE)
+──────────────────────────────────────── */
 .orb-wrap {
   width: var(--orb-size);
   height: var(--orb-size);
@@ -591,7 +789,7 @@ input:focus {
   display: flex;
   align-items: center;
   justify-content: center;
-  margin: 4px 0;
+  margin: 0 auto 6px;
   flex-shrink: 0;
 }
 
@@ -604,46 +802,409 @@ input:focus {
   justify-content: center;
 }
 
+/* Atmospheric Outer Aura */
+.orb-aura {
+  position: absolute;
+  inset: -34px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 48% 44%, rgba(245, 208, 254, 0.36) 0%, rgba(168, 85, 247, 0.2) 34%, transparent 64%),
+    radial-gradient(circle at 52% 56%, rgba(99, 102, 241, 0.2) 0%, rgba(76, 29, 149, 0.12) 48%, transparent 74%);
+  filter: blur(2px);
+  pointer-events: none;
+  opacity: var(--inner-glow, 0.4);
+  transition: opacity 0.3s ease;
+  animation: aura-nebula-breathe 7.2s ease-in-out infinite alternate;
+}
+
+/* Stable Circular Core Container — a calm outer silhouette that stays
+   almost fixed, with living color moving inside it. Deliberately NOT a
+   glossy sphere: no hard specular highlight, no dark lens-vignette ring —
+   depth comes from several soft translucent color fields layered and
+   drifting past each other, not from a fake 3D reflection. */
 .orb-core {
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 28%, #D8CCFF 0%, #9A78F5 35%, #7543DD 68%, #6434C8 100%);
-  box-shadow: inset -10px -10px 24px rgba(35, 12, 115, 0.4), inset 8px 8px 20px rgba(255, 255, 255, 0.6), 0 16px 40px rgba(113, 64, 232, 0.32);
-  transition: all 0.3s ease;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  background:
+    radial-gradient(circle at 50% 46%, rgba(255, 255, 255, 0.28) 0%, rgba(233, 213, 255, 0.18) 12%, transparent 28%),
+    radial-gradient(circle at 37% 32%, #D9CCFF 0%, #A78BFA 22%, transparent 44%),
+    radial-gradient(circle at 66% 68%, #A855F7 0%, #581C87 36%, transparent 62%),
+    radial-gradient(circle at 46% 58%, #4C1D95 0%, #27104E 48%, #11071F 100%);
+  box-shadow:
+    0 18px 44px rgba(91, 33, 182, 0.34),
+    0 0 58px rgba(168, 85, 247, 0.22),
+    inset 0 0 24px rgba(250, 245, 255, 0.12),
+    inset 0 -26px 40px rgba(15, 7, 32, 0.42);
+  transition: transform 0.35s ease, box-shadow 0.35s ease;
 }
 
-.state-idle .orb-core {
-  animation: orb-float 4s ease-in-out infinite;
+.orb-core::before,
+.orb-core::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
 }
 
+/* Milky-way band: a slow cloudy diagonal belt with pin-prick dust,
+   deliberately soft so it adds depth without becoming a particle show. */
+.orb-core::before {
+  z-index: 5;
+  background:
+    radial-gradient(ellipse at 18% 64%, rgba(255, 255, 255, 0.46) 0 1px, transparent 2px),
+    radial-gradient(ellipse at 31% 42%, rgba(244, 232, 255, 0.34) 0 1px, transparent 2px),
+    radial-gradient(ellipse at 49% 58%, rgba(216, 180, 254, 0.42) 0 1px, transparent 2px),
+    radial-gradient(ellipse at 66% 37%, rgba(255, 255, 255, 0.28) 0 1px, transparent 2px),
+    radial-gradient(ellipse at 79% 54%, rgba(233, 213, 255, 0.36) 0 1px, transparent 2px),
+    linear-gradient(128deg, transparent 18%, rgba(250, 245, 255, 0.1) 34%, rgba(216, 180, 254, 0.2) 48%, rgba(147, 51, 234, 0.1) 61%, transparent 78%);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 150% 150%;
+  mix-blend-mode: screen;
+  opacity: calc(0.34 + var(--voice-level, 0) * 0.28);
+  filter: blur(0.15px);
+  transform: rotate(-13deg) translate3d(var(--gradient-shift, 0px), 0, 0);
+  animation: milky-band-drift calc(15s / var(--gradient-speed, 1)) ease-in-out infinite alternate;
+}
+
+/* Glassy atmospheric rim + inner shadow. Keeps the orb dimensional
+   without the hard plastic highlight the user disliked. */
+.orb-core::after {
+  z-index: 12;
+  background:
+    radial-gradient(circle at 36% 24%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 18%, transparent 38%),
+    radial-gradient(circle at 50% 52%, transparent 54%, rgba(16, 8, 34, 0.2) 77%, rgba(250, 245, 255, 0.16) 99%),
+    linear-gradient(138deg, rgba(255, 255, 255, 0.14), transparent 28%, transparent 72%, rgba(196, 181, 253, 0.1));
+  mix-blend-mode: screen;
+}
+
+/* Stardust — a faint static dot grain, the one texture that never moves.
+   Cheap (no animation) and subtle by design: it should read as "there is
+   fine grain in this light," not as visible speckling. */
+.orb-grain {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  border-radius: 50%;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle, rgba(255, 255, 255, 0.95) 0.45px, transparent 0.8px),
+    radial-gradient(circle, rgba(216, 180, 254, 0.9) 0.55px, transparent 1px),
+    radial-gradient(circle, rgba(167, 139, 250, 0.75) 0.4px, transparent 0.9px);
+  background-size: 7px 7px, 11px 11px, 17px 17px;
+  background-position: 0 0, 4px 7px, 11px 2px;
+  opacity: 0.14;
+  mix-blend-mode: overlay;
+}
+
+/* Fluid Internal Gradient Fields — 5 oversized, independently-moving
+   color fields (pale lavender cloud, deep indigo field, electric purple
+   sweep, luminous near-white haze, slow violet mesh) with distinct
+   sizes/origins/paths/durations, so the eye reads "colors flowing" at a
+   glance rather than "a ball pulsing." Blur is kept modest (12-20px, not
+   25-30+) so the fields stay visually distinct instead of smearing into
+   one flat tint. Each uses a different transform path (diagonal drift,
+   rotation + drift, side-to-side sweep, vertical breathing, slow spin) so
+   the motion reads as organic rather than synchronized. */
+.orb-fluid-layer {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity, filter;
+}
+
+/* A — pale lavender cloud: drifts upper-left -> center -> lower-right */
+.orb-blob-1 {
+  width: 158%;
+  height: 158%;
+  top: -28%;
+  left: -38%;
+  background:
+    radial-gradient(circle at 38% 42%, #FBF7FF 0%, #DDD6FE 25%, #A78BFA 54%, rgba(139, 92, 246, 0.36) 76%, transparent 100%);
+  filter: blur(11px);
+  opacity: calc(0.64 + var(--voice-level, 0) * 0.3);
+  animation: blob-drift-1 calc(9.6s / var(--gradient-speed, 1)) ease-in-out infinite alternate;
+}
+
+/* B — deep indigo/violet field: drifts from the bottom toward upper-right */
+.orb-blob-2 {
+  width: 150%;
+  height: 150%;
+  top: -12%;
+  left: 0%;
+  background:
+    radial-gradient(circle at 58% 56%, #C4B5FD 0%, #7C3AED 34%, #31205F 67%, transparent 100%);
+  filter: blur(15px);
+  opacity: calc(0.56 + var(--voice-level, 0) * 0.32);
+  animation: blob-drift-2 calc(11.4s / var(--gradient-speed, 1)) ease-in-out infinite alternate;
+}
+
+/* C — electric purple field: slow side-to-side sweep */
+.orb-blob-4 {
+  width: 140%;
+  height: 140%;
+  top: 2%;
+  left: -24%;
+  background:
+    radial-gradient(circle at 50% 50%, #F5D0FE 0%, #D946EF 32%, #7E22CE 62%, transparent 100%);
+  filter: blur(14px);
+  opacity: calc(0.46 + var(--voice-level, 0) * 0.32);
+  animation: blob-drift-4 calc(13.2s / var(--gradient-speed, 1)) ease-in-out infinite alternate;
+}
+
+/* E — slow violet mesh: gentle rotation, the only spinning layer */
+.orb-blob-3 {
+  width: 152%;
+  height: 152%;
+  top: -26%;
+  left: -26%;
+  background:
+    conic-gradient(from 24deg at 52% 48%, #FAE8FF 0deg, #D946EF 62deg, #7C3AED 118deg, #312E81 178deg, #A855F7 244deg, #E879F9 310deg, #FAE8FF 360deg);
+  filter: blur(18px);
+  opacity: calc(0.3 + var(--voice-level, 0) * 0.36);
+  animation: blob-spin calc(24s / var(--gradient-speed, 1)) linear infinite;
+}
+
+/* D — soft luminous near-white haze: breathes vertically. The only
+   "highlight" layer, and the only one on a screen blend — deliberately
+   replacing the old hard specular dot with something that drifts. */
+.orb-haze {
+  width: 128%;
+  height: 128%;
+  top: -14%;
+  left: -14%;
+  background:
+    radial-gradient(circle at 42% 34%, rgba(255, 255, 255, 0.64) 0%, rgba(245, 208, 254, 0.32) 28%, rgba(167, 139, 250, 0.12) 50%, transparent 72%);
+  filter: blur(16px);
+  opacity: calc(0.34 + var(--voice-level, 0) * 0.34);
+  mix-blend-mode: screen;
+  animation: haze-drift calc(10.5s / var(--gradient-speed, 1)) ease-in-out infinite alternate;
+}
+
+@keyframes aura-nebula-breathe {
+  0% { transform: scale(0.96); opacity: calc(var(--inner-glow, 0.4) * 0.78); }
+  100% { transform: scale(1.05); opacity: calc(var(--inner-glow, 0.4) * 1.18); }
+}
+
+@keyframes milky-band-drift {
+  0% { background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0% 44%; transform: rotate(-15deg) translate3d(-5%, -1%, 0) scale(1.02); }
+  50% { background-position: 1px 0, 0 1px, -1px 0, 0 -1px, 1px 1px, 50% 54%; transform: rotate(-10deg) translate3d(2%, 1%, 0) scale(1.08); }
+  100% { background-position: 0 1px, 1px 0, 0 -1px, -1px 0, 1px -1px, 100% 48%; transform: rotate(-17deg) translate3d(6%, 0%, 0) scale(1.03); }
+}
+
+@keyframes blob-drift-4 {
+  0% { transform: translate3d(-14%, 3%, 0) scale(1); }
+  50% { transform: translate3d(0%, -5%, 0) scale(1.07); }
+  100% { transform: translate3d(15%, 3%, 0) scale(0.97); }
+}
+
+@keyframes haze-drift {
+  0% { transform: translate3d(-3%, -10%, 0) scale(1); }
+  50% { transform: translate3d(3%, 0%, 0) scale(1.06); }
+  100% { transform: translate3d(-3%, 10%, 0) scale(1.1); }
+}
+
+/* Ground Shadow */
+.orb-shadow {
+  position: absolute;
+  bottom: -14px;
+  width: 70%;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(44, 23, 106, 0.16) 0%, rgba(44, 23, 106, 0) 70%);
+  pointer-events: none;
+}
+
+/* Fluid Keyframes */
+/* Organic path: upper-left -> center -> lower-right */
+@keyframes blob-drift-1 {
+  0% { transform: translate3d(-12%, -13%, 0) scale(1.0); }
+  50% { transform: translate3d(3%, 2%, 0) scale(1.1); }
+  100% { transform: translate3d(15%, 16%, 0) scale(0.94); }
+}
+
+/* Organic path: from the bottom toward the upper-right, with a slow turn */
+@keyframes blob-drift-2 {
+  0% { transform: translate3d(5%, 15%, 0) rotate(0deg) scale(0.95); }
+  50% { transform: translate3d(-7%, -3%, 0) rotate(-24deg) scale(1.08); }
+  100% { transform: translate3d(-16%, -17%, 0) rotate(-48deg) scale(1.0); }
+}
+
+@keyframes blob-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ────────────────────────────────────────
+   ORB STATE MODIFIERS
+──────────────────────────────────────── */
+
+/* 1. IDLE & READY — Calm fluid liquid drift */
+.state-idle .orb-core,
+.state-ready .orb-core {
+  animation: orb-idle-breathe 4.5s ease-in-out infinite alternate;
+}
+
+@keyframes orb-idle-breathe {
+  0% { transform: scale(1.00); }
+  100% { transform: scale(1.015); }
+}
+
+/* 2. CONNECTING — Accelerated orbital swirl */
+.state-connecting .orb-blob-3 {
+  animation: blob-spin 5s linear infinite;
+  opacity: 0.55;
+}
+
+/* 3. LISTENING — Alive morphing modulated live by user voice level via
+   --voice-level (opacity/speed on the fluid layers above); the outer
+   silhouette itself stays put. */
 .state-listening .orb-core {
-  animation: orb-pulse 0.8s ease-in-out infinite alternate;
-  box-shadow: inset -10px -10px 24px rgba(35, 12, 115, 0.4), inset 8px 8px 20px rgba(255, 255, 255, 0.6), 0 20px 48px rgba(113, 64, 232, 0.48);
+  box-shadow:
+    0 18px 48px rgba(124, 58, 237, 0.42),
+    0 0 72px rgba(216, 180, 254, 0.18),
+    inset 0 0 28px rgba(250, 245, 255, 0.14),
+    inset 0 -24px 38px rgba(21, 11, 54, 0.34);
 }
 
-@keyframes orb-float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-6px); }
+/* 4. THINKING & TRANSCRIBING — organized inward swirl, concentrating
+   color toward the center. No mic reactivity, no bounce — a distinct
+   "processing" read rather than a listening one. */
+.state-thinking .orb-blob-3,
+.state-transcribing .orb-blob-3 {
+  animation: blob-spin 2.6s linear infinite;
+  opacity: 0.5;
+  filter: blur(22px);
 }
 
-@keyframes orb-pulse {
-  from { transform: scale(1); }
-  to { transform: scale(1.08); }
+.state-thinking .orb-blob-1,
+.state-transcribing .orb-blob-1,
+.state-thinking .orb-blob-2,
+.state-transcribing .orb-blob-2 {
+  /* Slower than idle so the outer fields visibly converge/settle while
+     the inner blob-3 swirl (above) is the fast, organized element. */
+  animation-duration: 13s;
 }
 
-/* VOICE STATUS */
+.state-thinking .orb-core,
+.state-transcribing .orb-core {
+  animation: orb-think-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes orb-think-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(0.986); }
+}
+
+/* 5. SPEAKING (Assistant Speaking) — internal color flow is the primary
+   effect; whole-ball scaling is intentionally minimal (a soft glow only). */
+.state-speaking .orb-core {
+  box-shadow:
+    0 20px 54px rgba(124, 58, 237, 0.48),
+    0 0 82px rgba(217, 70, 239, 0.22),
+    inset 0 0 30px rgba(250, 245, 255, 0.18),
+    inset 0 -22px 36px rgba(21, 11, 54, 0.28);
+}
+
+.state-speaking .orb-blob-1 {
+  animation: blob-drift-1 4.4s ease-in-out infinite alternate;
+}
+
+.state-speaking .orb-blob-2 {
+  animation: blob-drift-2 5.2s ease-in-out infinite alternate;
+}
+
+.state-speaking .orb-blob-3 {
+  animation: blob-spin 3.8s linear infinite;
+  opacity: 0.5;
+}
+
+.state-speaking .orb-blob-4 {
+  animation: blob-drift-4 4.8s ease-in-out infinite alternate;
+}
+
+.state-speaking .orb-haze {
+  animation: haze-drift 4.2s ease-in-out infinite alternate;
+  opacity: 0.42;
+}
+
+/* 6. INTERRUPTED — Fast smooth recovery */
+.state-interrupted .orb-core {
+  transform: scale(0.98);
+  transition: transform 0.15s ease-out;
+}
+
+/* 7. ERROR — muted rose/purple internal fields, NOT a flat solid red
+   disc: each fluid layer keeps a distinct (if desaturated) hue so the
+   "colors are moving" read survives even in the error state. */
+.state-error .orb-core {
+  background:
+    radial-gradient(circle at 48% 42%, rgba(255, 228, 230, 0.18) 0%, transparent 28%),
+    radial-gradient(circle at 46% 40%, #6D2B61 0%, #3A1A4A 55%, #1C0E28 100%);
+  box-shadow:
+    0 16px 42px rgba(190, 68, 108, 0.3),
+    0 0 54px rgba(168, 85, 247, 0.12),
+    inset 0 0 24px rgba(255, 228, 230, 0.12),
+    inset 0 -24px 38px rgba(28, 14, 40, 0.34);
+}
+
+.state-error .orb-blob-1 {
+  background: radial-gradient(circle at 38% 42%, #FBCFE8 0%, #E879A6 38%, #9D3A6B 72%, transparent 100%);
+}
+
+.state-error .orb-blob-2 {
+  background: radial-gradient(circle at 58% 56%, #C084C7 0%, #8B3A73 42%, #401E40 80%, transparent 100%);
+}
+
+.state-error .orb-blob-4 {
+  background: radial-gradient(circle at 50% 50%, #F0ABC7 0%, #B23A63 40%, #591C3B 76%, transparent 100%);
+}
+
+/* PREFERS REDUCED MOTION */
+@media (prefers-reduced-motion: reduce) {
+  .orb-blob-1,
+  .orb-blob-2,
+  .orb-blob-3,
+  .orb-blob-4,
+  .orb-haze,
+  .state-idle .orb-core,
+  .state-ready .orb-core,
+  .state-thinking .orb-core,
+  .state-transcribing .orb-core {
+    animation: none !important;
+  }
+
+  .mode-view,
+  .voice-orb,
+  .message-bubble {
+    transition: none !important;
+  }
+
+  .message-bubble.msg-enter {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ────────────────────────────────────────
+   VOICE STATE DISPLAY LABEL
+──────────────────────────────────────── */
 .voice-state-display {
   text-align: center;
   flex-shrink: 0;
+  margin-bottom: 2px;
 }
 
 .voice-state-title {
   font-family: var(--font-heading);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 800;
   color: var(--accent);
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   text-align: center;
 }
@@ -654,7 +1215,7 @@ input:focus {
   margin-top: 1px;
 }
 
-/* VOICE COMPLIANCE PANELS — kept in DOM for JS/test contracts, visually hidden */
+/* VOICE COMPLIANCE PANELS — Kept in DOM for test contracts */
 .voice-panel {
   position: absolute;
   width: 1px;
@@ -666,7 +1227,6 @@ input:focus {
   pointer-events: none;
 }
 
-/* Phone future panel — styled as proper pill buttons when visible */
 .phone-future-panel {
   position: static;
   width: auto;
@@ -677,17 +1237,18 @@ input:focus {
   pointer-events: auto;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   justify-content: center;
   flex-shrink: 0;
+  margin: 4px 0;
 }
 
 .phone-future-panel .btn {
   background: var(--bg-chip);
   color: var(--accent);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 10px 20px;
+  padding: 8px 18px;
   border-radius: var(--radius-btn);
   border: 1px solid var(--border-pill);
   transition: all 0.15s ease;
@@ -698,13 +1259,15 @@ input:focus {
   border-color: var(--accent);
 }
 
-/* CIRCULAR CHANNEL BUTTONS */
+/* ────────────────────────────────────────
+   CIRCULAR VOICE CHANNEL BUTTONS
+──────────────────────────────────────── */
 .voice-channels {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  gap: 28px;
-  margin: 2px 0 8px;
+  gap: 32px;
+  margin: 2px 0 6px;
   flex-shrink: 0;
 }
 
@@ -712,38 +1275,44 @@ input:focus {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   transition: all 0.2s ease;
 }
 
 .circle-icon {
-  width: 68px;
-  height: 68px;
+  width: 62px;
+  height: 62px;
   border-radius: 50%;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #FFFFFF;
-  border: 1px solid var(--border-pill);
+  border: 1.5px solid var(--border-pill);
   color: var(--accent);
-  box-shadow: 0 4px 12px rgba(44, 23, 106, 0.04);
-  transition: all 0.2s ease;
+  box-shadow: 0 4px 14px rgba(44, 23, 106, 0.05);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.voice-circle-btn:hover .circle-icon {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  box-shadow: 0 6px 18px rgba(113, 64, 232, 0.16);
 }
 
 .voice-circle-btn.active .circle-icon {
   background: var(--accent-dark);
   color: #FFFFFF;
   border-color: var(--accent-dark);
-  box-shadow: 0 6px 20px rgba(49, 21, 124, 0.32);
+  box-shadow: 0 6px 20px rgba(44, 23, 106, 0.28);
 }
 
-/* Web Call in active LISTENING state — pulsing ring to indicate click-to-stop */
+/* Web Call in active listening state */
 .voice-circle-btn.listening .circle-icon {
   background: #DC2626;
   color: #FFFFFF;
   border-color: #DC2626;
   box-shadow: 0 6px 20px rgba(220, 38, 38, 0.36);
-  animation: orb-pulse 0.8s ease-in-out infinite alternate;
+  animation: btn-pulse 1s ease-in-out infinite alternate;
 }
 
 .voice-circle-btn.listening .circle-label::after {
@@ -752,10 +1321,16 @@ input:focus {
   font-size: 11px;
 }
 
+@keyframes btn-pulse {
+  from { transform: scale(1); }
+  to { transform: scale(1.05); }
+}
+
 .circle-label {
   font-size: 12.5px;
   font-weight: 700;
   color: var(--text-title);
+  letter-spacing: -0.01em;
 }
 
 .circle-sub {
@@ -764,18 +1339,21 @@ input:focus {
   color: var(--text-muted);
 }
 
-/* VOICE TRANSCRIPT BAR */
+/* ────────────────────────────────────────
+   VOICE TRANSCRIPT BAR
+──────────────────────────────────────── */
 .voice-transcript-bar {
   width: 100%;
+  max-width: 680px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   background: #FFFFFF;
-  border-radius: 30px;
-  padding: 6px 6px 6px 18px;
-  box-shadow: 0 8px 24px rgba(44, 23, 106, 0.05);
-  border: 1px solid rgba(113, 64, 232, 0.08);
-  min-height: 54px;
+  border-radius: 28px;
+  padding: 5px 6px 5px 18px;
+  box-shadow: 0 6px 20px rgba(44, 23, 106, 0.04);
+  border: 1px solid rgba(113, 64, 232, 0.09);
+  min-height: 48px;
   flex-shrink: 0;
 }
 
@@ -786,6 +1364,7 @@ input:focus {
   font-family: inherit;
   font-size: 13.5px;
   color: var(--text-title);
+  line-height: 1.4;
 }
 
 .voice-transcript-input::placeholder {
@@ -795,25 +1374,26 @@ input:focus {
 .btn-send-voice {
   background: var(--accent);
   color: var(--text-on-accent);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
-  padding: 10px 24px;
-  border-radius: 24px;
-  box-shadow: 0 4px 12px rgba(113, 64, 232, 0.28);
+  padding: 9px 20px;
+  border-radius: 22px;
+  box-shadow: var(--shadow-btn);
   transition: all 0.15s ease;
 }
 
 .btn-send-voice:hover {
   background: var(--accent-hover);
+  transform: translateY(-1px);
 }
 
 .btn-retry-voice {
   background: var(--bg-chip);
   color: var(--accent);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 8px 16px;
-  border-radius: 20px;
+  padding: 7px 14px;
+  border-radius: 18px;
 }
 
 .btn-voice-stop {
@@ -827,17 +1407,20 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   VOICE DIAGNOSTICS & LATENCY CARD
+   VOICE READINESS & TELEMETRY ACCORDION
 ──────────────────────────────────────── */
 .voice-diagnostics-card {
-  margin-top: 14px;
+  width: 100%;
+  max-width: 680px;
+  margin-top: 6px;
   background: var(--bg-card-subtle);
   border: 1px solid var(--border-card);
-  border-radius: 18px;
-  padding: 10px 14px;
-  font-size: 12px;
+  border-radius: 16px;
+  padding: 8px 14px;
+  font-size: 11.5px;
   color: var(--text-secondary);
-  box-shadow: 0 2px 8px rgba(44, 23, 106, 0.03);
+  box-shadow: 0 2px 6px rgba(44, 23, 106, 0.02);
+  flex-shrink: 0;
 }
 
 .voice-diagnostics-summary {
@@ -856,26 +1439,39 @@ input:focus {
 }
 
 .diagnostics-title {
-  font-size: 12px;
+  font-size: 11.5px;
   letter-spacing: 0.02em;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .diagnostics-toggle-hint {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
   font-weight: 500;
 }
 
 .voice-diagnostics-body {
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid rgba(113, 64, 232, 0.08);
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.voice-diagnostics-body::-webkit-scrollbar {
+  width: 4px;
+}
+
+.voice-diagnostics-body::-webkit-scrollbar-thumb {
+  background: #E4DFF2;
+  border-radius: 4px;
 }
 
 .diagnostics-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
 }
 
 .diag-item {
@@ -883,12 +1479,12 @@ input:focus {
   flex-direction: column;
   background: var(--bg-card);
   border: 1px solid rgba(113, 64, 232, 0.06);
-  border-radius: 10px;
-  padding: 6px 8px;
+  border-radius: 8px;
+  padding: 5px 7px;
 }
 
 .diag-label {
-  font-size: 10px;
+  font-size: 9.5px;
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -896,7 +1492,7 @@ input:focus {
 }
 
 .diag-val {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   color: var(--text-secondary);
 }
@@ -923,24 +1519,24 @@ input:focus {
 }
 
 .telemetry-section {
-  margin-top: 10px;
-  padding-top: 8px;
+  margin-top: 8px;
+  padding-top: 6px;
   border-top: 1px dashed rgba(113, 64, 232, 0.1);
 }
 
 .telemetry-heading {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-muted);
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .telemetry-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  gap: 6px;
 }
 
 .telem-item {
@@ -948,18 +1544,18 @@ input:focus {
   flex-direction: column;
   background: var(--bg-card);
   border: 1px solid rgba(113, 64, 232, 0.06);
-  border-radius: 10px;
-  padding: 6px 8px;
+  border-radius: 8px;
+  padding: 5px 7px;
 }
 
 .telem-label {
-  font-size: 10px;
+  font-size: 9.5px;
   color: var(--text-muted);
-  margin-bottom: 2px;
+  margin-bottom: 1px;
 }
 
 .telem-val {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
@@ -970,32 +1566,62 @@ input:focus {
 }
 
 /* ────────────────────────────────────────
-   RESPONSIVE DESIGN (DESKTOP & LAPTOP)
+   RESPONSIVE COMPACT RULES
 ──────────────────────────────────────── */
 @media (max-height: 820px) {
   .app-shell {
-    padding: 12px 16px;
+    padding: 10px 14px;
   }
 
   .app-header {
-    margin-bottom: 8px;
+    margin-bottom: 6px;
+  }
+
+  .brand-title {
+    font-size: 19px;
   }
 
   .brand-subtitle {
-    margin-bottom: 8px;
+    margin-bottom: 6px;
+    font-size: 12px;
+  }
+
+  .voice-greeting-bubble {
+    padding: 10px 18px;
+    font-size: 12.5px;
+    margin-bottom: 20px;
   }
 
   .orb-wrap {
-    --orb-size: 140px;
+    --orb-size: 135px;
+    margin-bottom: 4px;
   }
 
   .circle-icon {
-    width: 60px;
-    height: 60px;
+    width: 56px;
+    height: 56px;
+  }
+
+  .voice-channels {
+    gap: 24px;
+    margin: 2px 0 4px;
+  }
+
+  .voice-transcript-bar {
+    min-height: 44px;
   }
 
   .chat-section {
     min-height: 0;
     overflow-y: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  .diagnostics-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .telemetry-grid {
+    grid-template-columns: repeat(2, 1fr);
   }
 }

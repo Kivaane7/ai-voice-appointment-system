@@ -29,7 +29,14 @@
   let voiceFinalTranscriptBuffer = "";
   let voiceRestartTimer = null;
   let voiceListeningTimeout = null;
-  let currentMode = "chat";       // "chat" | "voice"
+  let currentMode = "voice";      // "chat" | "voice" — Voice is the default entry point
+  // Explicit single source of truth for who is allowed to produce audible
+  // assistant audio right now: "NONE" | "CHAT" | "WEBRTC". realtimeActive
+  // alone is not enough - it only tracks whether a Web Call is connected,
+  // not whether the browser's speechSynthesis engine is actually in a
+  // state where audio is played back is guaranteed (Chrome can leave
+  // speechSynthesis stuck "paused" after cancel()-heavy transitions).
+  let audioOwner = "NONE";
   let currentVoiceChannel = "web"; // "web" | "phone"
   let realtimeSocket = null;
   let realtimePeerConnection = null;
@@ -66,6 +73,11 @@
   /* ── DOM — Chat View ─────────────────────────────────────── */
   const chatTranscript = document.getElementById("chat-transcript");
   const chatScrollContainer = chatTranscript ? chatTranscript.closest(".chat-section") : null;
+  if (chatScrollContainer) {
+    chatScrollContainer.addEventListener("scroll", function () {
+      updateChatOverflowFade();
+    });
+  }
   const quickStartChips = document.getElementById("quick-start-chips");
   const loadingIndicator = document.getElementById("loading-indicator");
   const chatForm = document.getElementById("chat-form");
@@ -81,6 +93,9 @@
   const panelPhoneCall = document.getElementById("panel-phone-call");
 
   const voiceOrb = document.getElementById("voice-orb");
+  const voiceOrbWrap = document.getElementById("voice-orb-wrap");
+  const chatOrbSlot = document.getElementById("chat-orb-slot");
+  const assistantCard = document.querySelector(".assistant-card");
   const voiceStateTitle = document.getElementById("voice-state-title");
   const voiceStateSub = document.getElementById("voice-state-sub");
 
@@ -97,7 +112,6 @@
 
   /* ── DOM — Phone Future Panel ────────────────────────────── */
   const btnPhoneUseWeb = document.getElementById("btn-phone-use-web");
-  const btnPhoneUseChat = document.getElementById("btn-phone-use-chat");
 
   /* ── DOM — Card Footer ───────────────────────────────────── */
   const btnMute = document.getElementById("btn-mute");
@@ -190,6 +204,83 @@
     setDiagnostic("audio_out", "WAITING", "diag-waiting");
   }
 
+  function liveAudioTrack(stream) {
+    if (!stream) return null;
+    const tracks = stream.getAudioTracks ? stream.getAudioTracks() : [];
+    for (let i = 0; i < tracks.length; i += 1) {
+      if (tracks[i].readyState === "live") return tracks[i];
+    }
+    return null;
+  }
+
+  let microphoneRequestAttempt = 0;
+
+  function logMicrophoneDiagnostic(label, details) {
+    const safeDetails = Object.assign({ timestamp: new Date().toISOString() }, details || {});
+    try {
+      console.info("[voice]", label, safeDetails);
+    } catch (_) {}
+  }
+
+  async function acquireRealtimeMicrophone(source, existingStream) {
+    const existingTrack = liveAudioTrack(existingStream || realtimeMediaStream);
+    if (existingTrack) {
+      logMicrophoneDiagnostic("mic_request_reused", {
+        source: source,
+        track_state: existingTrack.readyState,
+        track_enabled: existingTrack.enabled,
+      });
+      clearMicrophonePermissionWarning();
+      setDiagnostic("mic", "LIVE", "diag-ready");
+      return existingStream || realtimeMediaStream;
+    }
+
+    const existingTracks = realtimeMediaStream && realtimeMediaStream.getAudioTracks
+      ? realtimeMediaStream.getAudioTracks()
+      : [];
+    microphoneRequestAttempt += 1;
+    logMicrophoneDiagnostic("mic_request_started", {
+      source: source,
+      attempt: microphoneRequestAttempt,
+      existing_stream: Boolean(realtimeMediaStream),
+      existing_track_state: existingTracks[0] ? existingTracks[0].readyState : null,
+      existing_track_enabled: existingTracks[0] ? existingTracks[0].enabled : null,
+    });
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const track = liveAudioTrack(stream);
+      logMicrophoneDiagnostic("mic_request_success", {
+        source: source,
+        attempt: microphoneRequestAttempt,
+        track_state: track ? track.readyState : null,
+        track_enabled: track ? track.enabled : null,
+      });
+      clearMicrophonePermissionWarning();
+      setDiagnostic("mic", "LIVE", "diag-ready");
+      return stream;
+    } catch (err) {
+      err.isMicrophoneAcquisitionError = true;
+      logMicrophoneDiagnostic("mic_request_failed", {
+        source: source,
+        attempt: microphoneRequestAttempt,
+        name: err.name || "Error",
+        message: err.message || "",
+      });
+      throw err;
+    }
+  }
+
+  let voiceVisualRaf = null;
+  let smoothedVoiceLevel = 0.0;
+
   function startMicrophoneSignalMonitor(stream) {
     stopMicrophoneSignalMonitor();
     try {
@@ -199,10 +290,13 @@
       const source = realtimeSignalAnalyser.createMediaStreamSource(stream);
       const analyser = realtimeSignalAnalyser.createAnalyser();
       analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.35;
       source.connect(analyser);
 
       const buffer = new Uint8Array(analyser.frequencyBinCount);
-      realtimeSignalInterval = setInterval(function () {
+      let lastDiagCheck = 0;
+
+      function updateVoiceVisualization(timestamp) {
         if (!realtimeActive) {
           stopMicrophoneSignalMonitor();
           return;
@@ -214,18 +308,38 @@
           sum += norm * norm;
         }
         const rms = Math.sqrt(sum / buffer.length);
-        if (rms > 0.012) {
-          setDiagnostic("signal", "DETECTED", "diag-detected");
-        } else {
-          setDiagnostic("signal", "WAITING", "diag-waiting");
+        const targetLevel = Math.min(1.0, Math.max(0.0, (rms - 0.01) * 12.0));
+        smoothedVoiceLevel = smoothedVoiceLevel * 0.82 + targetLevel * 0.18;
+
+        if (voiceOrb) {
+          voiceOrb.style.setProperty("--voice-level", smoothedVoiceLevel.toFixed(3));
+          voiceOrb.style.setProperty("--gradient-shift", (smoothedVoiceLevel * 30).toFixed(1) + "px");
+          voiceOrb.style.setProperty("--gradient-speed", (1.0 + smoothedVoiceLevel * 2.8).toFixed(2));
+          voiceOrb.style.setProperty("--inner-glow", (0.35 + smoothedVoiceLevel * 0.65).toFixed(2));
         }
-      }, 200);
+
+        if (timestamp - lastDiagCheck > 200) {
+          lastDiagCheck = timestamp;
+          if (rms > 0.012) {
+            setDiagnostic("signal", "DETECTED", "diag-detected");
+          } else {
+            setDiagnostic("signal", "WAITING", "diag-waiting");
+          }
+        }
+        voiceVisualRaf = requestAnimationFrame(updateVoiceVisualization);
+      }
+
+      voiceVisualRaf = requestAnimationFrame(updateVoiceVisualization);
     } catch (_) {
-      // Non-critical diagnostic feature
+      // Non-critical visual diagnostic feature
     }
   }
 
   function stopMicrophoneSignalMonitor() {
+    if (voiceVisualRaf) {
+      cancelAnimationFrame(voiceVisualRaf);
+      voiceVisualRaf = null;
+    }
     if (realtimeSignalInterval) {
       clearInterval(realtimeSignalInterval);
       realtimeSignalInterval = null;
@@ -233,6 +347,13 @@
     if (realtimeSignalAnalyser) {
       try { realtimeSignalAnalyser.close(); } catch (_) {}
       realtimeSignalAnalyser = null;
+    }
+    smoothedVoiceLevel = 0.0;
+    if (voiceOrb) {
+      voiceOrb.style.setProperty("--voice-level", "0");
+      voiceOrb.style.setProperty("--gradient-shift", "0px");
+      voiceOrb.style.setProperty("--gradient-speed", "1");
+      voiceOrb.style.setProperty("--inner-glow", "0.35");
     }
   }
 
@@ -345,15 +466,36 @@
   function scrollTranscriptToLatest() {
     const scrollTarget = chatScrollContainer || chatTranscript;
     if (!scrollTarget) return;
+    // Apply immediately, synchronously, in addition to the rAF/timeout
+    // chain below. requestAnimationFrame does not fire at all while a
+    // tab is backgrounded/not visible, so relying on it alone could
+    // leave the transcript short of the bottom until the tab regains
+    // focus. The rAF/timeout calls remain to catch late layout shifts
+    // (webfonts, structured-content rendering) once the tab is visible.
+    scrollTarget.scrollTop = scrollTarget.scrollHeight;
     window.requestAnimationFrame(function () {
       scrollTarget.scrollTop = scrollTarget.scrollHeight;
       window.requestAnimationFrame(function () {
         scrollTarget.scrollTop = scrollTarget.scrollHeight;
+        updateChatOverflowFade();
       });
       window.setTimeout(function () {
         scrollTarget.scrollTop = scrollTarget.scrollHeight;
+        updateChatOverflowFade();
       }, 0);
     });
+  }
+
+  // The top-edge fade is a pure overflow treatment, not a permanent
+  // decoration: it must stay off whenever everything fits in the viewport
+  // (nothing to hide) and whenever the user has scrolled all the way up
+  // to the oldest message (nothing above it left to imply). It only turns
+  // on once content has genuinely scrolled past the top edge.
+  function updateChatOverflowFade() {
+    if (!chatScrollContainer) return;
+    const hasOverflow = chatScrollContainer.scrollHeight > chatScrollContainer.clientHeight + 1;
+    const scrolledPastTop = chatScrollContainer.scrollTop > 8;
+    chatScrollContainer.classList.toggle("has-overflow-top", hasOverflow && scrolledPastTop);
   }
 
   function updateVoiceTranscriptReview(text) {
@@ -433,8 +575,12 @@
   ───────────────────────────────────────────────────────── */
 
   function setVoiceOrbState(stateClass, title, subtitle) {
-    if (!voiceOrb) return;
-    voiceOrb.className = "voice-orb state-" + stateClass;
+    if (voiceOrb) {
+      // Preserve the in-flight marker if a shared-element transition is
+      // currently moving this same node between Voice and Chat.
+      const isFlying = voiceOrb.classList.contains("orb-flying");
+      voiceOrb.className = "voice-orb state-" + stateClass + (isFlying ? " orb-flying" : "");
+    }
     if (voiceStateTitle) voiceStateTitle.textContent = title;
     if (voiceStateSub) voiceStateSub.textContent = subtitle;
   }
@@ -466,30 +612,148 @@
      MODE SWITCHER
   ───────────────────────────────────────────────────────── */
 
+  let modeTransitionTimer = null;
+  const ORB_FLIGHT_MS = 420;
+
+  // Shared-element (FLIP) orb transition: the SAME #voice-orb DOM node is
+  // physically moved between its large Voice slot and the small Chat
+  // header slot, so the user sees one living object travel and resize
+  // rather than two independently faded orbs. FLIP = measure First
+  // position, Last position (after the DOM move), compute the Invert
+  // transform, then transition to identity ("Play").
+  function animateSharedOrbTransition(direction) {
+    if (!voiceOrb || !voiceOrbWrap || !chatOrbSlot) return;
+    const targetSlot = direction === "toChat" ? chatOrbSlot : voiceOrbWrap;
+    const reduceMotion = window.matchMedia &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    if (reduceMotion) {
+      targetSlot.appendChild(voiceOrb);
+      return;
+    }
+
+    const firstRect = voiceOrb.getBoundingClientRect();
+    targetSlot.appendChild(voiceOrb);
+    const lastRect = voiceOrb.getBoundingClientRect();
+    if (!lastRect.width || !lastRect.height) return;
+
+    const dx = (firstRect.left + firstRect.width / 2) - (lastRect.left + lastRect.width / 2);
+    const dy = (firstRect.top + firstRect.height / 2) - (lastRect.top + lastRect.height / 2);
+    const scale = firstRect.width / lastRect.width;
+
+    voiceOrb.classList.add("orb-flying");
+    voiceOrb.style.transition = "none";
+    voiceOrb.style.transform = "translate(" + dx + "px, " + dy + "px) scale(" + scale + ")";
+    // Force a reflow so the browser commits the starting transform before
+    // the transition below is applied — otherwise both are batched and
+    // no animation plays.
+    void voiceOrb.offsetWidth;
+    voiceOrb.style.transition = "transform " + ORB_FLIGHT_MS + "ms cubic-bezier(0.22, 0.8, 0.3, 1)";
+    voiceOrb.style.transform = "translate(0px, 0px) scale(1)";
+
+    window.setTimeout(function () {
+      voiceOrb.style.transition = "";
+      voiceOrb.style.transform = "";
+      voiceOrb.classList.remove("orb-flying");
+    }, ORB_FLIGHT_MS + 20);
+  }
+
   function switchMode(mode) {
+    if (currentMode === mode) return;
+    const direction = mode === "chat" ? "toChat" : "toVoice";
     currentMode = mode;
+
+    // Voice -> Chat: the active Web Call is the current assistant-audio
+    // owner. Stop it (flushes queued playback, pauses/clears the remote
+    // WebRTC audio element, closes the peer connection) before Chat is
+    // shown, so the old call can never keep speaking in the background
+    // while the customer is now looking at Chat. This reuses the same
+    // comprehensive teardown Stop Web Call already uses - conversation
+    // state (currentThreadId) is untouched by it, only the transport.
+    if (mode === "chat") {
+      audioOwner = "NONE";
+      if (realtimeActive) {
+        stopRealtimeWebCall();
+      }
+      // Belt-and-suspenders against the Chrome stuck-paused speechSynthesis
+      // bug (see speakResponse): clear any stale utterance from before the
+      // switch and explicitly resume if the engine reports paused, so the
+      // very next Chat response is guaranteed to be audible with Sound On.
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+      }
+      audioOwner = "CHAT";
+    } else if (mode === "voice") {
+      audioOwner = "NONE";
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    }
+
+    if (modeTransitionTimer) {
+      clearTimeout(modeTransitionTimer);
+      modeTransitionTimer = null;
+    }
+
     if (mode === "chat") {
       tabChat.classList.add("active");
       tabChat.setAttribute("aria-selected", "true");
       tabVoice.classList.remove("active");
       tabVoice.setAttribute("aria-selected", "false");
-      viewChat.hidden = false;
-      viewChat.classList.add("active-view");
-      viewVoice.hidden = true;
-      viewVoice.classList.remove("active-view");
-      scrollTranscriptToLatest();
     } else {
       tabVoice.classList.add("active");
       tabVoice.setAttribute("aria-selected", "true");
       tabChat.classList.remove("active");
       tabChat.setAttribute("aria-selected", "false");
-      viewVoice.hidden = false;
-      viewVoice.classList.add("active-view");
-      viewChat.hidden = true;
-      viewChat.classList.remove("active-view");
-      // Restore voice channel sub-state
+    }
+
+    const outgoingView = mode === "chat" ? viewVoice : viewChat;
+    const incomingView = mode === "chat" ? viewChat : viewVoice;
+
+    // Voice <-> Chat is a channel switch on ONE continuous receptionist,
+    // not a page swap. Both views are briefly overlaid (absolute, same
+    // box) so the shared orb has real positions in both places at once
+    // with no layout jump, while the surrounding content cross-fades.
+    outgoingView.classList.add("view-overlay", "view-fading-out");
+    incomingView.hidden = false;
+    incomingView.classList.add("active-view", "view-overlay", "view-fading-in");
+
+    // Let the outgoing card clip normally again once the orb has landed;
+    // while it's mid-flight it must not be cut off by the chat card's
+    // rounded-corner overflow clipping.
+    if (assistantCard) assistantCard.classList.add("orb-transit");
+
+    animateSharedOrbTransition(direction);
+
+    // Remove the fade-in starting class via rAF (normal path) with a
+    // setTimeout backstop — belt-and-suspenders so the incoming view
+    // can never get stuck at opacity:0 if a single rAF callback is ever
+    // delayed or coalesced (e.g. the tab was momentarily backgrounded).
+    let fadeInCleared = false;
+    function clearFadeIn() {
+      if (fadeInCleared) return;
+      fadeInCleared = true;
+      incomingView.classList.remove("view-fading-in");
+    }
+    window.requestAnimationFrame(clearFadeIn);
+    window.setTimeout(clearFadeIn, 50);
+
+    if (mode === "chat") {
+      scrollTranscriptToLatest();
+    } else {
       showVoiceChannel(currentVoiceChannel);
     }
+
+    modeTransitionTimer = setTimeout(function () {
+      outgoingView.hidden = true;
+      outgoingView.classList.remove("active-view", "view-overlay", "view-fading-out");
+      incomingView.classList.remove("view-overlay");
+      if (assistantCard) assistantCard.classList.remove("orb-transit");
+      modeTransitionTimer = null;
+    }, ORB_FLIGHT_MS + 60);
   }
 
   /* ─────────────────────────────────────────────────────────
@@ -549,11 +813,15 @@
     const bubbles = chatTranscript.querySelectorAll(".message-bubble");
     bubbles.forEach(function (bubble) {
       const senderEl = bubble.querySelector(".message-sender");
-      const textEl = bubble.querySelector(".message-text");
-      if (senderEl && textEl) {
+      // Read the original raw text (see appendMessage) rather than the
+      // rendered DOM — a structured assistant message spans multiple
+      // nodes (intro text, a <dl> or <ol>, trailing text) and scraping
+      // just ".message-text" would silently drop the list/table content.
+      const rawText = bubble.dataset.rawText;
+      if (senderEl && rawText !== undefined) {
         items.push({
           sender: senderEl.textContent,
-          text: textEl.textContent,
+          text: rawText,
         });
       }
     });
@@ -582,24 +850,167 @@
      APPEND MESSAGE — textContent only for XSS safety
   ───────────────────────────────────────────────────────── */
 
+  // Older messages are NOT dimmed by index/age. Fading only happens when a
+  // message physically scrolls into the top edge of the viewport — that is
+  // a pure CSS mask on the scroll container (see .chat-section in
+  // style.css), so there is no per-message opacity bookkeeping to do here.
+
+  function isScrollNearBottom(el, thresholdPx) {
+    if (!el) return true;
+    return (el.scrollHeight - el.scrollTop - el.clientHeight) <= thresholdPx;
+  }
+
+  /* ─────────────────────────────────────────────────────────
+     STRUCTURED ASSISTANT TEXT — display formatting only.
+     Every node below is built with createElement/textContent only — raw
+     HTML assignment is never used — so model/user text can never be
+     interpreted as markup —
+     this only detects plain-text SHAPES (numbered options, "Key: value"
+     confirmation lines) to lay them out more readably. No value is ever
+     invented or altered; only how it's arranged on screen changes.
+  ───────────────────────────────────────────────────────── */
+
+  function detectNumberedList(text) {
+    const re = /(?:^|\s)(\d{1,2})\.\s+/g;
+    const matches = [];
+    let m;
+    while ((m = re.exec(text)) !== null) matches.push(m);
+    if (matches.length < 3) return null;
+    const intro = text.slice(0, matches[0].index).trim();
+    const items = [];
+    for (let i = 0; i < matches.length; i += 1) {
+      const start = matches[i].index + matches[i][0].length;
+      const end = i + 1 < matches.length ? matches[i + 1].index : text.length;
+      const item = text.slice(start, end).trim();
+      if (item) items.push(item);
+    }
+    if (items.length < 3) return null;
+    return { intro: intro, items: items };
+  }
+
+  function detectKeyValueLines(text) {
+    const lines = text.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+    if (lines.length < 2) return null;
+    const kvPattern = /^([A-Za-z][A-Za-z /]{1,24}):\s+(.+)$/;
+    let matchCount = 0;
+    lines.forEach(function (line) {
+      if (kvPattern.test(line)) matchCount += 1;
+    });
+    if (matchCount < 3) return null;
+
+    const introLines = [];
+    const pairs = [];
+    const trailingLines = [];
+    let seenPair = false;
+    lines.forEach(function (line) {
+      const match = line.match(kvPattern);
+      if (match) {
+        seenPair = true;
+        pairs.push([match[1], match[2]]);
+      } else if (!seenPair) {
+        introLines.push(line);
+      } else {
+        trailingLines.push(line);
+      }
+    });
+    return { intro: introLines.join(" "), pairs: pairs, trailing: trailingLines.join(" ") };
+  }
+
+  function appendPlainText(container, text) {
+    const textDiv = document.createElement("div");
+    textDiv.className = "message-text";
+    textDiv.textContent = text;
+    container.appendChild(textDiv);
+  }
+
+  function renderAssistantContent(container, text) {
+    const kv = detectKeyValueLines(text);
+    if (kv) {
+      if (kv.intro) appendPlainText(container, kv.intro);
+      const dl = document.createElement("dl");
+      dl.className = "message-kv";
+      kv.pairs.forEach(function (pair) {
+        const dt = document.createElement("dt");
+        dt.textContent = pair[0];
+        const dd = document.createElement("dd");
+        dd.textContent = pair[1];
+        dl.appendChild(dt);
+        dl.appendChild(dd);
+      });
+      container.appendChild(dl);
+      if (kv.trailing) appendPlainText(container, kv.trailing);
+      return;
+    }
+
+    const list = detectNumberedList(text);
+    if (list) {
+      if (list.intro) appendPlainText(container, list.intro);
+      const ol = document.createElement("ol");
+      ol.className = "message-list";
+      list.items.forEach(function (item) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        ol.appendChild(li);
+      });
+      container.appendChild(ol);
+      return;
+    }
+
+    appendPlainText(container, text);
+  }
+
   function appendMessage(sender, text, shouldSave) {
     if (!chatTranscript) return;
 
-    const bubble = document.createElement("div");
+    // Capture "was the user already at the bottom?" BEFORE the DOM
+    // mutation below, not after. Checking it afterward (as this used to)
+    // measures scrollHeight against a stale scrollTop that hasn't caught
+    // up yet, and — worse — a tall structured message (a 10-item list, a
+    // confirmation table) can by itself push the computed distance past
+    // the threshold, incorrectly concluding the user had scrolled away
+    // and skipping the auto-follow entirely.
     const isUser = sender === "You";
-    bubble.className = "message-bubble " + (isUser ? "user-bubble" : "assistant-bubble");
+    const shouldFollow = isUser || isScrollNearBottom(chatScrollContainer, 140);
+
+    const bubble = document.createElement("div");
+    bubble.className = "message-bubble " + (isUser ? "user-bubble" : "assistant-bubble") + " msg-enter";
+
+    if (!isUser) {
+      const avatarDiv = document.createElement("div");
+      avatarDiv.className = "message-avatar";
+      avatarDiv.setAttribute("aria-hidden", "true");
+      bubble.appendChild(avatarDiv);
+    }
+
+    // Keep the raw text as sent/received so session-storage restore and
+    // structured re-rendering never depend on scraping the rendered DOM
+    // (which, for a structured assistant message, spans several nodes).
+    bubble.dataset.rawText = text;
+
+    const contentDiv = document.createElement("div");
+    contentDiv.className = "message-content";
 
     const senderDiv = document.createElement("div");
     senderDiv.className = "message-sender";
     senderDiv.textContent = sender;
+    contentDiv.appendChild(senderDiv);
 
-    const textDiv = document.createElement("div");
-    textDiv.className = "message-text";
-    textDiv.textContent = text;
+    if (isUser) {
+      appendPlainText(contentDiv, text);
+    } else {
+      renderAssistantContent(contentDiv, text);
+    }
 
-    bubble.appendChild(senderDiv);
-    bubble.appendChild(textDiv);
+    bubble.appendChild(contentDiv);
     chatTranscript.appendChild(bubble);
+
+    // Drop the entrance class once its CSS animation finishes.
+    // animationend fires reliably even if the tab was backgrounded when
+    // the message arrived, unlike a requestAnimationFrame-based toggle.
+    bubble.addEventListener("animationend", function onEnterDone() {
+      bubble.classList.remove("msg-enter");
+      bubble.removeEventListener("animationend", onEnterDone);
+    });
 
     // Hide suggestion chips once real interaction begins (more than 1 message or user message)
     if (quickStartChips) {
@@ -612,7 +1023,16 @@
       saveTranscriptToStorage();
     }
 
-    scrollTranscriptToLatest();
+    // Follow the latest exchange automatically, but don't yank the view
+    // out from under someone who has intentionally scrolled up to read
+    // history — unless it's their own message, which they always expect
+    // to see land at the bottom. Uses the pre-mutation snapshot above,
+    // and also covers structured content (a rendered list/table is just
+    // part of this same bubble, so scrolling to the bubble scrolls to it).
+    if (shouldFollow) {
+      scrollTranscriptToLatest();
+    }
+    updateChatOverflowFade();
   }
 
   /* ─────────────────────────────────────────────────────────
@@ -620,15 +1040,50 @@
   ───────────────────────────────────────────────────────── */
 
   function speakResponse(text) {
-    if (isMuted || !("speechSynthesis" in window)) return;
+    // A live Web Call (WebRTC or WebSocket realtime transport) already owns
+    // assistant audio playback via its own pipeline (Kokoro over the native
+    // RTP track, or decoded PCM deltas over Web Audio). Browser
+    // speechSynthesis must never ALSO read the same reply aloud in that
+    // case - that produced two independent, unsynchronized assistant
+    // voices speaking simultaneously, exactly what the human tester heard
+    // when switching between Chat and Web Call.
+    // Lightweight, PII-free lifecycle instrumentation for diagnosing the
+    // "Chat responses appear but nothing is audible" defect class - never
+    // logs response text, only which stage speak() actually reached.
+    console.info("chat_tts_requested", {
+      audioOwner: audioOwner,
+      realtimeActive: realtimeActive,
+      isMuted: isMuted,
+      synthesisPaused: ("speechSynthesis" in window) ? window.speechSynthesis.paused : null,
+      synthesisSpeaking: ("speechSynthesis" in window) ? window.speechSynthesis.speaking : null,
+    });
+    if (isMuted || !("speechSynthesis" in window) || realtimeActive || audioOwner === "WEBRTC") {
+      console.info("chat_tts_skipped", {
+        reason: isMuted ? "muted" : !("speechSynthesis" in window) ? "no_speechSynthesis"
+          : realtimeActive ? "realtime_active" : "webrtc_owns_audio",
+      });
+      return;
+    }
     try {
       window.speechSynthesis.cancel();
+      // Chrome can leave the speechSynthesis engine stuck in a "paused"
+      // state after heavy cancel()/speak() churn (e.g. repeated Voice<->Chat
+      // switching) - once paused, speak() silently queues the utterance
+      // without ever producing audible sound until resume() is called.
+      // This is the root cause behind "Chat responses appear but nothing is
+      // heard" after a Voice -> Chat switch: WebRTC teardown correctly runs,
+      // but the browser's own TTS engine was left paused from an earlier
+      // cancel() and never explicitly resumed.
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
       const utterance = new SpeechSynthesisUtterance(stripMarkdown(text));
       utterance.rate = 1.0;
       utterance.pitch = 1.0;
       utterance.lang = "en-US";
 
       utterance.onstart = function () {
+        console.info("chat_tts_started");
         isAssistantSpeaking = true;
         if (currentMode === "voice") {
           setVoiceOrbState("speaking", "Speaking…", "Your receptionist is reading the response.");
@@ -636,6 +1091,7 @@
       };
 
       utterance.onend = function () {
+        console.info("chat_tts_ended");
         isAssistantSpeaking = false;
         if (currentMode === "voice") {
           setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
@@ -649,7 +1105,8 @@
         }
       };
 
-      utterance.onerror = function () {
+      utterance.onerror = function (event) {
+        console.warn("chat_tts_error", { error: event && event.error });
         isAssistantSpeaking = false;
         if (currentMode === "voice") {
           setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
@@ -665,6 +1122,37 @@
       window.speechSynthesis.speak(utterance);
     } catch (err) {
       console.warn("Speech synthesis error:", err);
+    }
+  }
+
+  function syncRealtimeRemoteAudioMute() {
+    if (realtimeRemoteAudio) {
+      realtimeRemoteAudio.muted = isMuted;
+      realtimeRemoteAudio.volume = isMuted ? 0 : 1;
+    }
+  }
+
+  function attemptRealtimeRemoteAudioPlayback(source) {
+    if (!realtimeRemoteAudio || isMuted) return;
+    try {
+      const playPromise = realtimeRemoteAudio.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(function (err) {
+          setDiagnostic("audio_out", "PLAY BLOCKED", "diag-error");
+          console.warn("Realtime remote audio playback failed:", {
+            source: source,
+            name: err && err.name,
+            message: err && err.message,
+          });
+        });
+      }
+    } catch (err) {
+      setDiagnostic("audio_out", "PLAY ERROR", "diag-error");
+      console.warn("Realtime remote audio playback error:", {
+        source: source,
+        name: err && err.name,
+        message: err && err.message,
+      });
     }
   }
 
@@ -722,6 +1210,7 @@
     clearMicrophonePermissionWarning();
     stopRealtimePlaybackForGeneration();
     realtimeActive = true;
+    audioOwner = "WEBRTC";
     realtimeTransport = "webrtc";
     setDiagnostic("webrtc", "CONNECTING", "diag-connecting");
     setDiagnostic("mic", "PROMPT", "diag-waiting");
@@ -729,14 +1218,7 @@
     showVoiceControls("listening");
 
     try {
-      realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
+      realtimeMediaStream = await acquireRealtimeMicrophone("web_call_webrtc");
     } catch (err) {
       realtimeStartInProgress = false;
       realtimeActive = false;
@@ -747,6 +1229,8 @@
         setDiagnostic("mic", "UNAVAILABLE", "diag-error");
       }
       setVoiceOrbState("idle", "Microphone unavailable", "Please grant microphone access or use Chat.");
+      updateVoiceTranscriptReview("Microphone unavailable. Retry Web Call or continue in Chat.");
+      setTranscriptActionAvailability(false);
       showVoiceControls("idle");
       throw err;
     }
@@ -778,9 +1262,16 @@
       if (!realtimeRemoteAudio) {
         realtimeRemoteAudio = document.createElement("audio");
         realtimeRemoteAudio.autoplay = true;
+        realtimeRemoteAudio.playsInline = true;
+        realtimeRemoteAudio.controls = false;
+        realtimeRemoteAudio.style.display = "none";
+        syncRealtimeRemoteAudioMute();
+        document.body.appendChild(realtimeRemoteAudio);
       }
       if (event.streams && event.streams[0]) {
         realtimeRemoteAudio.srcObject = event.streams[0];
+        syncRealtimeRemoteAudioMute();
+        attemptRealtimeRemoteAudioPlayback("webrtc_ontrack");
       }
     };
     realtimePeerConnection.onconnectionstatechange = function () {
@@ -870,9 +1361,8 @@
 
   function unmuteRealtimeRemoteAudioForGeneration(generationId) {
     if (generationId == null || cancelledAudioGenerationIds[generationId]) return;
-    if (realtimeRemoteAudio) {
-      realtimeRemoteAudio.muted = false;
-    }
+    syncRealtimeRemoteAudioMute();
+    attemptRealtimeRemoteAudioPlayback("generation_unmute");
   }
 
   function stopRealtimePlaybackForGeneration(generationId) {
@@ -1063,7 +1553,7 @@
     }
   }
 
-  async function startRealtimeWebSocketCall() {
+  async function startRealtimeWebSocketCall(existingStream) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.WebSocket) {
       setDiagnostic("mic", "UNSUPPORTED", "diag-error");
       return false;
@@ -1073,8 +1563,36 @@
     clearMicrophonePermissionWarning();
     stopRealtimePlaybackForGeneration();
     realtimeActive = true;
+    audioOwner = "WEBRTC";
     realtimeTransport = "websocket";
     realtimeSequence = 0;
+    try {
+      realtimeMediaStream = await acquireRealtimeMicrophone(
+        "web_call_websocket",
+        existingStream
+      );
+    } catch (err) {
+      realtimeStartInProgress = false;
+      realtimeActive = false;
+      realtimeTransport = null;
+      if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+        setDiagnostic("mic", "BLOCKED", "diag-blocked");
+        showMicrophonePermissionWarning();
+      } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+        setDiagnostic("mic", "NOT FOUND", "diag-error");
+      } else if (err.name === "NotReadableError" || err.name === "TrackStartError") {
+        setDiagnostic("mic", "NOT READABLE", "diag-error");
+      } else if (err.name === "AbortError") {
+        setDiagnostic("mic", "ABORTED", "diag-error");
+      } else {
+        setDiagnostic("mic", "UNAVAILABLE", "diag-error");
+      }
+      setVoiceOrbState("idle", "Microphone unavailable", "Retry Web Call or continue in Chat.");
+      updateVoiceTranscriptReview("Microphone unavailable. Retry Web Call or continue in Chat.");
+      setTranscriptActionAvailability(false);
+      showVoiceControls("idle");
+      throw err;
+    }
     setDiagnostic("webrtc", "WS CONNECTING", "diag-connecting");
     realtimeSocket = new WebSocket(realtimeWsUrl());
     realtimeSocket.binaryType = "arraybuffer";
@@ -1102,14 +1620,6 @@
       type: "session.create",
       thread_id: currentThreadId || null,
     }));
-    realtimeMediaStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
     setDiagnostic("mic", "LIVE", "diag-ready");
     startMicrophoneSignalMonitor(realtimeMediaStream);
 
@@ -1134,6 +1644,33 @@
     return true;
   }
 
+  // A lighter teardown than stopRealtimeWebCall(): used only when the
+  // WebRTC peer connection/signaling failed but the microphone itself is
+  // fine. Preserves realtimeMediaStream (and its already-attached
+  // analyser) so the WebSocket fallback can reuse it instead of stopping
+  // the track and immediately requesting a new one — back-to-back
+  // getUserMedia() calls on the same device are a known source of
+  // transient "Microphone unavailable" errors in Chrome.
+  function teardownFailedWebRtcSignaling() {
+    realtimeStartInProgress = false;
+    realtimeActive = false;
+    realtimeTransport = null;
+    if (realtimeDataChannel) {
+      try { realtimeDataChannel.close(); } catch (_) {}
+      realtimeDataChannel = null;
+    }
+    if (realtimePeerConnection) {
+      try { realtimePeerConnection.close(); } catch (_) {}
+      realtimePeerConnection = null;
+    }
+    if (realtimeRemoteAudio) {
+      try { realtimeRemoteAudio.pause(); } catch (_) {}
+      realtimeRemoteAudio.srcObject = null;
+      try { realtimeRemoteAudio.remove(); } catch (_) {}
+      realtimeRemoteAudio = null;
+    }
+  }
+
   async function startRealtimeWebCall() {
     if (realtimeActive || realtimeStartInProgress) {
       return true;
@@ -1143,6 +1680,18 @@
         if (await startRealtimeWebRtcCall()) return true;
       } catch (err) {
         console.warn("WebRTC Web Call unavailable, falling back to WebSocket realtime:", err);
+        const liveMicStream = (realtimeMediaStream &&
+          realtimeMediaStream.getAudioTracks().some(function (track) { return track.readyState === "live"; }))
+          ? realtimeMediaStream
+          : null;
+        if (liveMicStream) {
+          teardownFailedWebRtcSignaling();
+          return startRealtimeWebSocketCall(liveMicStream);
+        }
+        if (err && err.isMicrophoneAcquisitionError) {
+          stopRealtimeWebCall();
+          throw err;
+        }
         stopRealtimeWebCall();
       }
     }
@@ -1152,6 +1701,10 @@
   function stopRealtimeWebCall() {
     realtimeStartInProgress = false;
     realtimeActive = false;
+    // switchMode() sets audioOwner to CHAT right after calling this when
+    // entering Chat; otherwise WebRTC was the owner and stopping it means
+    // nobody owns audio until something else claims it.
+    if (audioOwner === "WEBRTC") audioOwner = "NONE";
     realtimeTransport = null;
     isListening = false;
     manualListening = false;
@@ -1171,6 +1724,7 @@
     if (realtimeRemoteAudio) {
       try { realtimeRemoteAudio.pause(); } catch (_) {}
       realtimeRemoteAudio.srcObject = null;
+      try { realtimeRemoteAudio.remove(); } catch (_) {}
       realtimeRemoteAudio = null;
     }
     if (realtimeProcessor) {
@@ -1185,6 +1739,10 @@
       realtimeMediaStream.getTracks().forEach(function (track) { track.stop(); });
       realtimeMediaStream = null;
     }
+    if (realtimeAudioContext) {
+      try { realtimeAudioContext.close(); } catch (_) {}
+      realtimeAudioContext = null;
+    }
     if (realtimeSocket && realtimeSocket.readyState === WebSocket.OPEN) {
       realtimeSocket.send(JSON.stringify({
         type: "session.close",
@@ -1198,10 +1756,16 @@
     currentAudioGenerationId = null;
     cancelledAudioGenerationIds = Object.create(null);
     resetDiagnostics();
+    setVoiceOrbState("idle", "Ready when you are", "Click Web call to talk with the receptionist.");
+    if (btnVoiceChannelWeb) {
+      btnVoiceChannelWeb.classList.remove("listening");
+      btnVoiceChannelWeb.setAttribute("aria-label", "Start Web Voice session");
+    }
     showVoiceControls("idle");
   }
 
   function cancelAssistantSpeechForBargeIn() {
+    audioOwner = "NONE";
     if ("speechSynthesis" in window) {
       try { window.speechSynthesis.cancel(); } catch (_) {}
     }
@@ -1296,6 +1860,11 @@
         showMicrophonePermissionWarning();
         setStatus("error", "Mic Blocked");
         setVoiceOrbState("idle", "Microphone blocked", "Allow microphone permission in your browser, or use Chat.");
+        // Never leave the "Listening..." placeholder showing next to an
+        // error state — replace it with the same error the orb/status
+        // are reporting so the UI never contradicts itself.
+        updateVoiceTranscriptReview("Microphone unavailable. Retry Web Call or continue in Chat.");
+        setTranscriptActionAvailability(false);
         showVoiceControls("idle");
       } else if (event.error === "no-speech") {
         setStatus("ready", "No speech");
@@ -1305,12 +1874,16 @@
         clearVoiceTimers();
         setStatus("error", "Mic Error");
         setVoiceOrbState("error", "Microphone unavailable", "Your browser could not capture microphone audio. Check the selected input device.");
+        updateVoiceTranscriptReview("Microphone unavailable. Retry Web Call or continue in Chat.");
+        setTranscriptActionAvailability(false);
         showVoiceControls("idle");
       } else if (event.error === "network") {
         manualListening = false;
         clearVoiceTimers();
         setStatus("error", "Voice Network Error");
         setVoiceOrbState("error", "Browser speech service unavailable", "Use Chat or Web Call while the browser speech service is unavailable.");
+        updateVoiceTranscriptReview("Microphone unavailable. Retry Web Call or continue in Chat.");
+        setTranscriptActionAvailability(false);
         showVoiceControls("idle");
       } else if (event.error !== "no-speech") {
         setStatus("ready", "Ready");
@@ -1447,6 +2020,7 @@
     }
     isAssistantSpeaking = false;
     stopRealtimeWebCall();
+    audioOwner = currentMode === "chat" ? "CHAT" : "NONE";
     stopRecognitionFor("new-conversation");
 
     // Clear thread and transcript from session
@@ -1600,12 +2174,6 @@
     });
   }
 
-  if (btnPhoneUseChat) {
-    btnPhoneUseChat.addEventListener("click", function () {
-      switchMode("chat");
-    });
-  }
-
   /* ─────────────────────────────────────────────────────────
      EVENT LISTENERS — Voice Controls
   ───────────────────────────────────────────────────────── */
@@ -1626,8 +2194,10 @@
       }
       if (voiceFinalTranscriptBuffer.trim()) {
         showVoiceControls("transcript");
+        setVoiceOrbState("ready", "Transcript ready", "Review below and click Send when ready.");
       } else {
         showVoiceControls("idle");
+        setVoiceOrbState("idle", "Ready when you are", "Click Start Speaking to talk with the receptionist.");
       }
     });
   }
@@ -1689,13 +2259,19 @@
   if (btnMute) {
     btnMute.addEventListener("click", function () {
       isMuted = !isMuted;
+      // Apply immediately to any live WebRTC voice audio, not just future
+      // TTS/WebSocket playback — this element previously ignored Sound On
+      // entirely, so Voice mode replies always played (or, if a barge-in
+      // mute had fired, could stay silently muted) regardless of the toggle.
+      syncRealtimeRemoteAudioMute();
       if (isMuted) {
         if (window.speechSynthesis) window.speechSynthesis.cancel();
-        if (muteLabel) muteLabel.textContent = "Voice replies: Muted";
+        if (muteLabel) muteLabel.textContent = "Sound Off";
         btnMute.classList.add("muted");
       } else {
-        if (muteLabel) muteLabel.textContent = "Voice replies: On";
+        if (muteLabel) muteLabel.textContent = "Sound On";
         btnMute.classList.remove("muted");
+        attemptRealtimeRemoteAudioPlayback("sound_toggle");
       }
     });
   }

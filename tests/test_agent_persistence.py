@@ -208,7 +208,7 @@ def test_pending_confirmation_requires_explicit_service_authorization() -> None:
         assert graph.calls and len(graph.calls) == 1
         assert isinstance(graph.calls[0], Command)
         assert ambiguous.response == (
-            "Please say 'confirm booking' if you would like me to create this "
+            "Say yes if you would like me to confirm this "
             "appointment, or tell me what you would like to change."
         )
         assert confirmed.response.endswith("Reference: APT-TEST-1.")

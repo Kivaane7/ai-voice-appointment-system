@@ -45,6 +45,7 @@ def test_model_registry_resolves_all_tl_comparison_profiles() -> None:
     assert resolve_model_profile("model_1").model_id == "gemini-3.5-flash-lite"
     assert resolve_model_profile("model_2").model_id == "gemini-3.5-flash"
     assert resolve_model_profile("model_3").model_id == "gemini-3.6-flash"
+    assert resolve_model_profile("model_4").model_id == "gemini-3.7-flash"
 
 
 def test_default_model_profile_remains_model_1() -> None:
@@ -54,6 +55,14 @@ def test_default_model_profile_remains_model_1() -> None:
     assert resolve_model_profile(settings.ai_model_profile).model_id == (
         "gemini-3.5-flash-lite"
     )
+
+
+def test_gemini_3_7_flash_profile_is_optional_not_default() -> None:
+    """model_4 (gemini-3.7-flash) is a selectable profile but never the default."""
+
+    assert "model_4" in MODEL_PROFILES
+    assert resolve_model_profile("model_4").model_id == "gemini-3.7-flash"
+    assert Settings(_env_file=None).ai_model_profile != "model_4"
 
 
 def test_invalid_model_profile_is_rejected_clearly() -> None:
@@ -86,6 +95,36 @@ def test_model_factory_uses_selected_profile(monkeypatch) -> None:
     create_chat_model(settings)
 
     assert captured["model"] == "gemini-3.6-flash"
+    assert captured["api_key"] == "private-google-key"
+
+
+def test_gemini_3_5_flash_profile_is_already_registered_and_selectable(monkeypatch) -> None:
+    """gemini-3.5-flash is already represented as model_2 - no new profile is
+    needed for the flash-lite vs flash comparison. This proves it resolves,
+    is explicitly selectable through create_chat_model, and does not disturb
+    model_1 (default) or model_4 (gemini-3.7-flash)."""
+
+    assert resolve_model_profile("model_2").model_id == "gemini-3.5-flash"
+    assert resolve_model_profile("model_1").model_id == "gemini-3.5-flash-lite"
+    assert resolve_model_profile("model_4").model_id == "gemini-3.7-flash"
+    assert Settings(_env_file=None).ai_model_profile == "model_1"
+
+    captured: dict[str, object] = {}
+
+    class FakeGeminiModel:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(model_module, "ChatGoogleGenerativeAI", FakeGeminiModel)
+    settings = Settings(
+        google_api_key="private-google-key",
+        ai_model_profile="model_2",
+        _env_file=None,
+    )
+
+    create_chat_model(settings)
+
+    assert captured["model"] == "gemini-3.5-flash"
     assert captured["api_key"] == "private-google-key"
 
 
