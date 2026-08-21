@@ -161,7 +161,7 @@ class TestVoiceDiagnosticsState:
         state = service.create_session()
         service.start_listening(state.voice_session_id)
 
-        pcm = sine_pcm16(duration_seconds=0.02)
+        pcm = sine_pcm16(duration_seconds=0.08)
         frame1 = make_audio_frame(pcm.payload, sequence=1)
         events1 = service.accept_audio_frame(state.voice_session_id, frame1, session=object())
         assert any(e.type == VoiceEventType.SPEECH_STARTED for e in events1)
@@ -207,7 +207,7 @@ class TestLatencyTelemetry:
         state = service.create_session()
         service.start_listening(state.voice_session_id)
 
-        pcm = sine_pcm16(duration_seconds=0.02)
+        pcm = sine_pcm16(duration_seconds=1.0)
         frame1 = make_audio_frame(pcm.payload, sequence=1)
         service.accept_audio_frame(state.voice_session_id, frame1, session=object())
         frame2 = make_audio_frame(pcm.payload, sequence=2)
@@ -302,7 +302,7 @@ class TestWebCallSessionResilience:
         state = service.create_session()
         service.start_listening(state.voice_session_id)
 
-        pcm = sine_pcm16(duration_seconds=0.02)
+        pcm = sine_pcm16(duration_seconds=0.08)
         frame = make_audio_frame(pcm.payload, sequence=1)
         events = service.accept_audio_frame(state.voice_session_id, frame, session=object())
 
@@ -322,7 +322,7 @@ class TestWebCallSessionResilience:
         state = service.create_session()
         service.start_listening(state.voice_session_id)
 
-        pcm = sine_pcm16(duration_seconds=0.02)
+        pcm = sine_pcm16(duration_seconds=0.08)
         frame = make_audio_frame(pcm.payload, sequence=1)
         events = service.accept_audio_frame(state.voice_session_id, frame, session=object())
 

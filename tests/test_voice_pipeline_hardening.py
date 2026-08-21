@@ -418,7 +418,7 @@ class TestAgentExactlyOnce:
         )
         state = svc.create_session()
         svc.start_listening(state.voice_session_id)
-        pcm = sine_pcm16(duration_seconds=0.02)
+        pcm = sine_pcm16(duration_seconds=0.4)
         svc.accept_audio_frame(state.voice_session_id, make_audio_frame(pcm.payload, sequence=1), session=object())
         svc.accept_audio_frame(state.voice_session_id, make_audio_frame(pcm.payload, sequence=2), session=object())
         assert len(ag.calls) == 1
@@ -434,7 +434,7 @@ class TestAgentExactlyOnce:
         )
         state = svc.create_session()
         svc.start_listening(state.voice_session_id)
-        pcm = sine_pcm16(duration_seconds=0.02)
+        pcm = sine_pcm16(duration_seconds=0.4)
         svc.accept_audio_frame(state.voice_session_id, make_audio_frame(pcm.payload, sequence=1), session=object())
         svc.accept_audio_frame(state.voice_session_id, make_audio_frame(pcm.payload, sequence=2), session=object())
         # Third frame triggers barge-in SPEECH_STARTED while processing
